@@ -45,6 +45,29 @@ To settle:
 - Optionally also a sort by date added (newest first), which may serve as
   well as a filter.
 
+## Collections: filing is not obvious from the outset (2026-11-29)
+
+**Why.** Filing the first Apple Music library into a collection on this Mac
+worked, and the sequence was right, but it had to be explained. The natural
+first move — open the collection you mean to fill — is the one move that
+makes filing impossible, since a collection is never a target of itself
+(`targets` in `CollectionScope.tsx`); the panel then read "no other
+collection" with *File* greyed and nothing saying why. The flow itself is
+sound: **switch to All releases → filter the list → file what it shows**.
+It is discoverability, not design.
+
+**Done.** The dead end now explains itself (0.11.1): in a collection with
+nothing to file into, the panel says filing goes into a collection you are
+not in, and to switch to All releases first.
+
+**Open.** The first-time case, where the user has made a collection and has
+no idea that filtering is the mechanism. Ideas, none chosen: a line in the
+menu when no collection has any members yet; naming the filter in the empty
+collection's own list ("nothing filed yet — filter All releases and file
+what it shows"); or a note on the import summary, since an import is the
+likeliest reason a collection exists at all. Keep it to one sentence
+wherever it lands — the flow is two steps once seen.
+
 ## Review overlay: docs (R5)
 
 The overlay itself shipped in 0.8.0 (R1–R4: `src/lib/review.tsx`,
