@@ -581,9 +581,13 @@ export function LibraryFlowPanel({ lib }: { lib: LibraryController }) {
                 {scan.report.existing > 0 &&
                   ` · ${scan.report.existing.toLocaleString()} already in the catalogue`}
                 {scan.report.folderTaken > 0 &&
-                  ` · ${scan.report.folderTaken.toLocaleString()} share a folder with an album taken first`}
+                  ` · ${scan.report.folderTaken.toLocaleString()} ${
+                    scan.report.folderTaken === 1 ? "shares" : "share"
+                  } a folder with an album taken first`}
                 {scan.report.duplicate > 0 &&
-                  ` · ${scan.report.duplicate.toLocaleString()} with no folder repeat another album`}
+                  ` · ${scan.report.duplicate.toLocaleString()} with no folder ${
+                    scan.report.duplicate === 1 ? "repeats" : "repeat"
+                  } another album`}
               </div>
               <label className="mt-2 inline-flex items-center gap-2 text-xs text-fg/80 cursor-pointer select-none">
                 <TickBox
