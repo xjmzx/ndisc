@@ -23,6 +23,8 @@ wave; an app-only change bumps ndisc alone. See
 
 ## Unreleased
 
+## 0.11.1 — 2026-11-29
+
 ### Fixed
 - **The Apple Music import no longer turns away an album because another
   album in the same export has a similar name.** Its duplicate key ignores
