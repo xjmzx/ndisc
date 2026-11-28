@@ -29,6 +29,8 @@ import { BatchEditView } from "./components/BatchEditView";
 import { CurrentView } from "./components/CurrentView";
 import { ReviewOverlay } from "./components/ReviewOverlay";
 import { VersionChip } from "./components/VersionChip";
+import { CollectionScope } from "./components/CollectionScope";
+import { ScopeContext, useScopeState } from "./lib/collections";
 import { ReviewProvider } from "./lib/review";
 import { UndoToast, type UndoToastState } from "./components/UndoToast";
 import { clearStaleBundleUrls } from "./lib/labelSeed";
@@ -332,6 +334,7 @@ export default function App() {
     coverLinkFilter: null,
     sourceFilter: null,
     sourceLinkFilter: null,
+    collection: null,
     count: 0,
     visibleIds: [],
   });
@@ -478,7 +481,9 @@ export default function App() {
 
   // Library stats + import/export controller. Its toolbar + stat chips live
   // in the header; the import flow renders transiently in the left column.
-  const lib = useLibrary(reloadKey, reload);
+  // The open collection — a scope above the views (lib/collections.tsx).
+  const scope = useScopeState(reloadKey, dbPath);
+  const lib = useLibrary(reloadKey, reload, scope.scopeId);
   const enrich = useDiscogsEnrich(reload);
 
   function handleReleaseChanged(updated: Release) {
@@ -532,6 +537,7 @@ export default function App() {
   return (
     <ReactionsProvider npub={npub}>
     <ReviewProvider labels={labels} blossomServers={blossomServers}>
+    <ScopeContext.Provider value={scope}>
     <div className="min-h-screen lg:h-screen lg:overflow-hidden flex flex-col
                     pt-6 px-6 pb-2 max-w-[1500px] mx-auto">
       {/* Suite top-bar grammar (SUITE.md § Top-bar grammar): rounded panel
@@ -572,6 +578,14 @@ export default function App() {
           {/* Shows major.minor.patch (suffix in the tooltip) and carries the
               notify-only update check — see components/VersionChip.tsx. */}
           {appVersion && <VersionChip version={appVersion} />}
+          {/* The one app-scoped affordance the identity group may carry: which
+              collection you are in. A scope, so it sits above the views. */}
+          {dbPath && (
+            <CollectionScope
+              listIds={view === "library" ? filterContext.visibleIds : null}
+              onChanged={() => setReloadKey((k) => k + 1)}
+            />
+          )}
         </div>
 
         {/* CENTRE — the focal module: library stats readout. `min-w-0` lets the
@@ -918,6 +932,7 @@ export default function App() {
         }}
       />
     </div>
+    </ScopeContext.Provider>
     </ReviewProvider>
     </ReactionsProvider>
   );

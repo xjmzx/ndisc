@@ -13,6 +13,9 @@ decides what *kind* its releases publish as (§ 5a); and the **Apple Music
 import is already built** (§ 7, § 10), which the first draft had wrong. Still
 nothing built of collections themselves.
 
+**Stage 2 built 2026-11-29, in 0.11.0** (on Linux) — see § 11 for what was
+built and where it departs from this text.
+
 A **collection** is a named set of releases the user curates, several of which
 can exist side by side in one catalogue, with a release free to belong to more
 than one. Two kinds of user are in mind:
@@ -494,7 +497,7 @@ Each stage is useful on its own and none forces the next.
    reference URL. Backfill from the existing data (`Bandcamp` → platform
    Bandcamp; `CPU Records` → platform Bandcamp, seller CPU Records). Small,
    local, no contract change, and it makes every count honest.
-2. **Collections, local only.** The two tables plus the `locked` column
+2. **Collections, local only.** *(Built 0.11.0 — § 11.)* The two tables plus the `locked` column
    (§ 5a), the scope selector in the left group (§ 3), `collection_id`
    threaded through `list_releases` and its four call sites, bulk
    file-from-filter, retire and delete, and the Rust publish guard. Nothing
@@ -518,3 +521,41 @@ still earns its keep, but on Linux, where sellers (CPU Records, Móatún 7)
 outnumber platforms — not on these 162. The test matrix the user has in mind:
 this Mac, the current 162 plus Apple Music; Linux, the 1,899 plus long mixes /
 radio recordings plus samples; Windows unchanged as the Bandcamp backup.
+
+## 11. What stage 2 built (0.11.0, 2026-11-29)
+
+As § 3 and § 5a describe, with these specifics and departures:
+
+- **Storage.** The two tables, with `locked` defaulting to 1. SQLite only
+  honours `ON DELETE CASCADE` with `PRAGMA foreign_keys` on, which ndisc never
+  sets, so two `AFTER DELETE` triggers make the same guarantee on every
+  connection: deleting a release or a collection removes membership rows and
+  nothing else. Merging two releases files the survivor into the loser's
+  collections first.
+- **Names** are trimmed and unique (case-insensitive) among collections that
+  are not retired; un-retiring is refused if the name has been reused.
+  **Delete requires retired**, enforced in Rust.
+- **The lock** is decided in one place (`publish_locks`): any membership in a
+  locked collection, retired ones included. `publish_release` refuses with
+  "publishing locked by …"; `publish_ids` skips and counts in a new
+  `locked` field on its summary. Unpublish is untouched. The strip reports
+  "n won't publish · publishing locked by …" from `list_publish_locks`.
+- **Scope.** `collection_id` is threaded through `list_releases`, `get_stats`,
+  `get_library_summary`, `get_library_breakdown`, `list_distinct_sources` and
+  `export_markdown`. The aggregates use `scoped_sql`: a CTE named `releases`
+  shadows the table, so the existing query text is unchanged.
+- **Frontend.** Scope state lives in App (`lib/collections.tsx`) because the
+  header's counts need it; the chip, menu and per-release chips are
+  `components/CollectionScope.tsx`. It starts at All releases and is not
+  remembered between launches; switching database resets it. Filing acts on
+  the release list's exact visible ids, like bulk publish.
+- **Departures from § 3's four call sites:**
+  - `ReleaseDetail`'s merge picker stays **whole**. The commonest duplicate to
+    merge is an Apple copy against a Bandcamp copy, in different collections.
+  - In `CurrentView` only the **release picker** narrows; matching notes to
+    releases stays whole, since a note is about its release wherever filed.
+  - The **Labels view is not scoped yet.** It calls a library label no release
+    uses an orphan, so narrowing its counts would show other collections'
+    labels as orphans and invite deleting them. Needs its own pass.
+- **Known gap.** The undo toast for a deleted release restores the row without
+  its memberships.

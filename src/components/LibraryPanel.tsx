@@ -84,21 +84,23 @@ export interface LibraryController {
 export function useLibrary(
   reloadKey: number,
   onImported: () => void,
+  /** The open collection: the header's counts and the export narrow to it. */
+  scopeId?: number,
 ): LibraryController {
   // --- Stats ----------------------------------------------------------------
   const [stats, setStats] = useState<Stats | null>(null);
   const [summary, setSummary] = useState<LibrarySummary | null>(null);
   useEffect(() => {
-    getStats()
+    getStats(scopeId)
       .then(setStats)
       .catch(() => setStats(null));
     // Richer readout (tracks/incomplete/videos/orphaned + last-scanned) for
     // the header. Refetched on every reloadKey bump, so a reconcile that ends
     // with reload() immediately updates the "last scanned" line.
-    getLibrarySummary()
+    getLibrarySummary(scopeId)
       .then(setSummary)
       .catch(() => setSummary(null));
-  }, [reloadKey]);
+  }, [reloadKey, scopeId]);
 
   // --- Import ---------------------------------------------------------------
   const [phase, setPhase] = useState<Phase>("idle");
@@ -153,7 +155,7 @@ export function useLibrary(
     if (!picked) return;
     setExporting(true);
     try {
-      const count = await exportMarkdown(picked);
+      const count = await exportMarkdown(picked, { collectionId: scopeId });
       setExportMsg(`exported ${count} release${count === 1 ? "" : "s"}`);
     } catch (e) {
       setExportMsg(`error: ${e}`);

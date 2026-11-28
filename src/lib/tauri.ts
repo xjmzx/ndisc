@@ -214,6 +214,8 @@ export async function listReleases(
   coverLinkFilter?: CoverLinkFilter,
   sourceFilter?: SourceFilter,
   sourceLinkFilter?: SourceLinkFilter,
+  /** The open collection (a scope, not a filter). Omit for all releases. */
+  collectionId?: number,
 ): Promise<Release[]> {
   return invoke<Release[]>("list_releases", {
     query,
@@ -226,6 +228,7 @@ export async function listReleases(
     coverLinkFilter,
     sourceFilter,
     sourceLinkFilter,
+    collectionId,
   });
 }
 
@@ -463,8 +466,10 @@ export interface SourceCount {
   count: number;
 }
 
-export async function listDistinctSources(): Promise<SourceCount[]> {
-  return invoke<SourceCount[]>("list_distinct_sources");
+/** Pass the open collection to count within it; omit for the whole catalogue
+ *  (the vocabulary a picker offers should stay whole). */
+export async function listDistinctSources(collectionId?: number): Promise<SourceCount[]> {
+  return invoke<SourceCount[]>("list_distinct_sources", { collectionId });
 }
 
 export async function exportMarkdown(
@@ -475,6 +480,7 @@ export async function exportMarkdown(
     needsCover?: boolean;
     publishStateFilter?: PublishState;
     labelFilter?: LabelFilter;
+    collectionId?: number;
   },
 ): Promise<number> {
   return invoke<number>("export_markdown", {
@@ -484,15 +490,17 @@ export async function exportMarkdown(
     needsCover: filter?.needsCover,
     publishStateFilter: filter?.publishStateFilter,
     labelFilter: filter?.labelFilter,
+    collectionId: filter?.collectionId,
   });
 }
 
-export async function getStats(): Promise<Stats> {
-  return invoke<Stats>("get_stats");
+/** Headline counts, narrowed to the open collection when one is given. */
+export async function getStats(collectionId?: number): Promise<Stats> {
+  return invoke<Stats>("get_stats", { collectionId });
 }
 
-export async function getLibraryBreakdown(): Promise<LibraryBreakdown> {
-  return invoke<LibraryBreakdown>("get_library_breakdown");
+export async function getLibraryBreakdown(collectionId?: number): Promise<LibraryBreakdown> {
+  return invoke<LibraryBreakdown>("get_library_breakdown", { collectionId });
 }
 
 export async function scanDirectory(root: string): Promise<ScanReport> {
@@ -872,8 +880,8 @@ export interface LibrarySummary {
   libraryRoot: string | null;
 }
 
-export async function getLibrarySummary(): Promise<LibrarySummary> {
-  return invoke<LibrarySummary>("get_library_summary");
+export async function getLibrarySummary(collectionId?: number): Promise<LibrarySummary> {
+  return invoke<LibrarySummary>("get_library_summary", { collectionId });
 }
 
 export interface OrphanEvent {
@@ -1819,6 +1827,74 @@ export interface PublishLibrarySummary {
   /** Rows left untouched — e.g. unpublishing a never/already-retracted row. */
   skipped: number;
   failed: number;
+  /** Refused because a locked collection holds them. Always 0 on unpublish:
+   *  a lock never retracts and never blocks a retraction. */
+  locked: number;
+}
+
+// Collections — named sets of releases, opened as a scope
+// (docs/collections-design-2026-11-27.md). A release may be in several or none.
+export interface Collection {
+  id: number;
+  name: string;
+  note: string | null;
+  retired: boolean;
+  /** Blocks publishing of every member. On by default; enforced in Rust. */
+  locked: boolean;
+  position: number;
+  createdAt: number;
+  count: number;
+}
+
+export interface CollectionPatch {
+  name?: string;
+  /** "" clears it. */
+  note?: string;
+  locked?: boolean;
+  retired?: boolean;
+  position?: number;
+}
+
+/** A release publishing would refuse, and the locked collections holding it. */
+export interface PublishLock {
+  releaseId: number;
+  collections: string[];
+}
+
+export function listCollections(includeRetired = false): Promise<Collection[]> {
+  return invoke("list_collections", { includeRetired });
+}
+
+export function createCollection(name: string, note?: string): Promise<Collection> {
+  return invoke("create_collection", { name, note });
+}
+
+export function updateCollection(id: number, patch: CollectionPatch): Promise<Collection> {
+  return invoke("update_collection", { id, patch });
+}
+
+/** Only a retired collection can be deleted. Releases are never touched. */
+export function deleteCollection(id: number): Promise<void> {
+  return invoke("delete_collection", { id });
+}
+
+/** Returns how many were newly filed. */
+export function addToCollection(id: number, releaseIds: number[]): Promise<number> {
+  return invoke("add_to_collection", { id, releaseIds });
+}
+
+/** Returns how many were unfiled. */
+export function removeFromCollection(id: number, releaseIds: number[]): Promise<number> {
+  return invoke("remove_from_collection", { id, releaseIds });
+}
+
+/** Ids of the collections a release is filed in, retired ones included. */
+export function releaseCollections(releaseId: number): Promise<number[]> {
+  return invoke("release_collections", { releaseId });
+}
+
+export function listPublishLocks(ids?: number[]): Promise<PublishLock[]> {
+  return invoke("list_publish_locks", { ids });
 }
 
 export async function publishRelease(

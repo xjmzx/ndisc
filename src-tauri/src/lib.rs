@@ -171,6 +171,43 @@ CREATE TABLE IF NOT EXISTS label_store (
     imported    INTEGER NOT NULL,
     at          INTEGER NOT NULL DEFAULT (strftime('%s','now'))
 );
+-- Collections: named sets of releases the user curates, opened as a scope
+-- (docs/collections-design-2026-11-27.md § 3). A release may be in several,
+-- or in none — unfiled is a real and permanently valid state, and no default
+-- collection is ever created. `retired` hides a collection before it can be
+-- deleted. `locked` blocks publishing of every member (§ 5a); it is ON by
+-- default and enforced in Rust at publish_release / publish_ids, and it never
+-- retracts anything already published.
+CREATE TABLE IF NOT EXISTS collections (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    name       TEXT    NOT NULL,
+    note       TEXT,
+    retired    INTEGER NOT NULL DEFAULT 0,
+    locked     INTEGER NOT NULL DEFAULT 1,
+    position   INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL DEFAULT (strftime('%s','now'))
+);
+CREATE TABLE IF NOT EXISTS release_collections (
+    release_id    INTEGER NOT NULL REFERENCES releases(id) ON DELETE CASCADE,
+    collection_id INTEGER NOT NULL REFERENCES collections(id) ON DELETE CASCADE,
+    PRIMARY KEY (release_id, collection_id)
+);
+CREATE INDEX IF NOT EXISTS release_collections_collection_idx
+    ON release_collections(collection_id);
+-- The cascades above only act when PRAGMA foreign_keys is on, which SQLite
+-- leaves off per connection. These triggers make the same guarantee on every
+-- connection: removing a release or a collection removes its membership rows,
+-- and never anything else.
+CREATE TRIGGER IF NOT EXISTS release_collections_on_release_delete
+    AFTER DELETE ON releases
+BEGIN
+    DELETE FROM release_collections WHERE release_id = OLD.id;
+END;
+CREATE TRIGGER IF NOT EXISTS release_collections_on_collection_delete
+    AFTER DELETE ON collections
+BEGIN
+    DELETE FROM release_collections WHERE collection_id = OLD.id;
+END;
 "#;
 
 #[derive(Serialize, Deserialize)]
@@ -2352,6 +2389,7 @@ fn export_markdown(
     needs_cover: Option<bool>,
     publish_state_filter: Option<String>,
     label_filter: Option<String>,
+    collection_id: Option<i64>,
 ) -> Result<usize, String> {
     let releases = list_releases(
         app,
@@ -2365,6 +2403,7 @@ fn export_markdown(
         None, // cover_link_filter — export is not cover-link-scoped
         None, // source_filter — export is not source-scoped
         None, // source_link_filter — export is not source-link-scoped
+        collection_id, // the open collection — export follows the scope
     )?;
     let md = build_markdown(&releases);
     std::fs::write(&dest_path, md).map_err(|e| e.to_string())?;
@@ -2588,20 +2627,24 @@ fn distinct_labels(conn: &Connection) -> Result<Vec<LabelCount>, String> {
 /// mirroring list_distinct_labels — this is what the source filter and the
 /// per-source colour UI enumerate.
 #[tauri::command]
-fn list_distinct_sources(app: tauri::AppHandle) -> Result<Vec<SourceCount>, String> {
+fn list_distinct_sources(
+    app: tauri::AppHandle,
+    collection_id: Option<i64>,
+) -> Result<Vec<SourceCount>, String> {
     let conn = open(&app)?;
     let mut stmt = conn
-        .prepare(
+        .prepare(&scoped_sql(
             "SELECT source_label, COUNT(*) AS n
              FROM releases
              WHERE source_label IS NOT NULL AND source_label <> ''
              GROUP BY source_label
              ORDER BY n DESC, source_label COLLATE NOCASE
              LIMIT 500",
-        )
+            collection_id,
+        ))
         .map_err(|e| e.to_string())?;
     let rows = stmt
-        .query_map([], |row| {
+        .query_map(params![collection_id], |row| {
             Ok(SourceCount {
                 name: row.get::<_, String>(0)?,
                 count: row.get::<_, i64>(1)?,
@@ -2613,6 +2656,440 @@ fn list_distinct_sources(app: tauri::AppHandle) -> Result<Vec<SourceCount>, Stri
         out.push(r.map_err(|e| e.to_string())?);
     }
     Ok(out)
+}
+
+// ── Collections (docs/collections-design-2026-11-27.md, stage 2) ─────────────
+//
+// A collection is a scope, not a filter: the UI opens one and every view stays
+// inside it. Storage is the two tables in SCHEMA. The helpers take a
+// Connection so they can be tested without an AppHandle; the commands are thin.
+
+#[derive(Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct Collection {
+    pub id: i64,
+    pub name: String,
+    pub note: Option<String>,
+    pub retired: bool,
+    pub locked: bool,
+    pub position: i64,
+    pub created_at: i64,
+    /// Members, counted live.
+    pub count: i64,
+}
+
+/// A release that publishing would refuse, and the locked collections that
+/// hold it (by name, in collection order).
+#[derive(Serialize, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PublishLock {
+    pub release_id: i64,
+    pub collections: Vec<String>,
+}
+
+fn collections_list(conn: &Connection, include_retired: bool) -> Result<Vec<Collection>, String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT c.id, c.name, c.note, c.retired, c.locked, c.position, c.created_at,
+                    (SELECT COUNT(*) FROM release_collections rc
+                      WHERE rc.collection_id = c.id) AS n
+             FROM collections c
+             WHERE ?1 OR c.retired = 0
+             ORDER BY c.position, c.name COLLATE NOCASE, c.id",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map(params![include_retired], |r| {
+            Ok(Collection {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                note: r.get(2)?,
+                retired: r.get::<_, i64>(3)? != 0,
+                locked: r.get::<_, i64>(4)? != 0,
+                position: r.get(5)?,
+                created_at: r.get(6)?,
+                count: r.get(7)?,
+            })
+        })
+        .map_err(|e| e.to_string())?;
+    rows.collect::<rusqlite::Result<Vec<_>>>().map_err(|e| e.to_string())
+}
+
+fn collection_get(conn: &Connection, id: i64) -> Result<Collection, String> {
+    collections_list(conn, true)?
+        .into_iter()
+        .find(|c| c.id == id)
+        .ok_or_else(|| format!("no collection {id}"))
+}
+
+/// Names are trimmed and must be non-empty and unique (case-insensitive)
+/// among collections that are not retired — two open scopes with one name
+/// could not be told apart in the selector.
+fn collection_name_ok(conn: &Connection, name: &str, except: Option<i64>) -> Result<String, String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("a collection needs a name".into());
+    }
+    let clash: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM collections
+                            WHERE retired = 0 AND name = ?1 COLLATE NOCASE
+                              AND (?2 IS NULL OR id <> ?2))",
+            params![name, except],
+            |r| r.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    if clash {
+        return Err(format!("a collection called \"{name}\" already exists"));
+    }
+    Ok(name.to_string())
+}
+
+/// New collections are locked: an accidental bulk publish is the expensive
+/// direction, so filing a release never makes it publishable by itself (§ 5a).
+fn collection_create(conn: &Connection, name: &str, note: Option<&str>) -> Result<Collection, String> {
+    let name = collection_name_ok(conn, name, None)?;
+    let note = note.map(str::trim).filter(|n| !n.is_empty());
+    conn.execute(
+        "INSERT INTO collections (name, note, locked, position)
+         VALUES (?1, ?2, 1, (SELECT COALESCE(MAX(position), -1) + 1 FROM collections))",
+        params![name, note],
+    )
+    .map_err(|e| e.to_string())?;
+    collection_get(conn, conn.last_insert_rowid())
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct CollectionPatch {
+    pub name: Option<String>,
+    /// `Some("")` clears the note.
+    pub note: Option<String>,
+    pub locked: Option<bool>,
+    pub retired: Option<bool>,
+    pub position: Option<i64>,
+}
+
+fn collection_update(conn: &Connection, id: i64, patch: &CollectionPatch) -> Result<Collection, String> {
+    let current = collection_get(conn, id)?;
+    // Un-retiring brings a name back into the open set, so it is checked too.
+    let reopening = patch.retired == Some(false) && current.retired;
+    let name = match &patch.name {
+        Some(n) => collection_name_ok(conn, n, Some(id))?,
+        None if reopening => collection_name_ok(conn, &current.name, Some(id))?,
+        None => current.name,
+    };
+    let note = match &patch.note {
+        Some(n) => Some(n.trim().to_string()).filter(|n| !n.is_empty()),
+        None => current.note,
+    };
+    conn.execute(
+        "UPDATE collections SET name = ?2, note = ?3, locked = ?4, retired = ?5, position = ?6
+         WHERE id = ?1",
+        params![
+            id,
+            name,
+            note,
+            patch.locked.unwrap_or(current.locked),
+            patch.retired.unwrap_or(current.retired),
+            patch.position.unwrap_or(current.position),
+        ],
+    )
+    .map_err(|e| e.to_string())?;
+    collection_get(conn, id)
+}
+
+/// Delete is the second, deliberate act: only a retired collection can go.
+/// Its membership rows go with it (trigger); its releases are never touched.
+fn collection_delete(conn: &Connection, id: i64) -> Result<(), String> {
+    let c = collection_get(conn, id)?;
+    if !c.retired {
+        return Err(format!("retire \"{}\" before deleting it", c.name));
+    }
+    conn.execute("DELETE FROM collections WHERE id = ?1", params![id])
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// File releases into a collection. Ids that are not releases, and releases
+/// already filed there, are passed over. Returns how many were added.
+fn collection_add(conn: &mut Connection, id: i64, release_ids: &[i64]) -> Result<usize, String> {
+    collection_get(conn, id)?;
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    let mut added = 0;
+    {
+        let mut stmt = tx
+            .prepare(
+                "INSERT OR IGNORE INTO release_collections (release_id, collection_id)
+                 SELECT id, ?2 FROM releases WHERE id = ?1",
+            )
+            .map_err(|e| e.to_string())?;
+        for rid in release_ids {
+            added += stmt.execute(params![rid, id]).map_err(|e| e.to_string())?;
+        }
+    }
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(added)
+}
+
+/// Unfile releases from a collection. The releases themselves are untouched.
+fn collection_remove(conn: &mut Connection, id: i64, release_ids: &[i64]) -> Result<usize, String> {
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    let mut removed = 0;
+    {
+        let mut stmt = tx
+            .prepare("DELETE FROM release_collections WHERE collection_id = ?1 AND release_id = ?2")
+            .map_err(|e| e.to_string())?;
+        for rid in release_ids {
+            removed += stmt.execute(params![id, rid]).map_err(|e| e.to_string())?;
+        }
+    }
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(removed)
+}
+
+/// The collections one release is filed in, retired ones included (a retired
+/// collection's lock still holds).
+fn collections_of_release(conn: &Connection, release_id: i64) -> Result<Vec<i64>, String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT rc.collection_id FROM release_collections rc
+             JOIN collections c ON c.id = rc.collection_id
+             WHERE rc.release_id = ?1
+             ORDER BY c.position, c.name COLLATE NOCASE, c.id",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map(params![release_id], |r| r.get(0))
+        .map_err(|e| e.to_string())?;
+    rows.collect::<rusqlite::Result<Vec<_>>>().map_err(|e| e.to_string())
+}
+
+/// Every release a locked collection holds — any locked membership blocks,
+/// retired collections included. `only` narrows to those ids (None = all).
+/// This is the one place the lock is decided; both publish paths and the
+/// UI's "publishing locked by …" report read it.
+fn publish_locks(conn: &Connection, only: Option<&[i64]>) -> Result<Vec<PublishLock>, String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT rc.release_id, c.name FROM release_collections rc
+             JOIN collections c ON c.id = rc.collection_id
+             WHERE c.locked = 1
+             ORDER BY rc.release_id, c.position, c.name COLLATE NOCASE, c.id",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))
+        .map_err(|e| e.to_string())?;
+    let wanted: Option<HashSet<i64>> = only.map(|ids| ids.iter().copied().collect());
+    let mut out: Vec<PublishLock> = Vec::new();
+    for row in rows {
+        let (rid, name) = row.map_err(|e| e.to_string())?;
+        if wanted.as_ref().is_some_and(|w| !w.contains(&rid)) {
+            continue;
+        }
+        match out.last_mut() {
+            Some(last) if last.release_id == rid => last.collections.push(name),
+            _ => out.push(PublishLock { release_id: rid, collections: vec![name] }),
+        }
+    }
+    Ok(out)
+}
+
+fn lock_message(lock: &PublishLock) -> String {
+    format!("publishing locked by {}", lock.collections.join(", "))
+}
+
+#[tauri::command]
+fn list_collections(app: tauri::AppHandle, include_retired: Option<bool>) -> Result<Vec<Collection>, String> {
+    collections_list(&open(&app)?, include_retired.unwrap_or(false))
+}
+
+#[tauri::command]
+fn create_collection(app: tauri::AppHandle, name: String, note: Option<String>) -> Result<Collection, String> {
+    collection_create(&open(&app)?, &name, note.as_deref())
+}
+
+#[tauri::command]
+fn update_collection(app: tauri::AppHandle, id: i64, patch: CollectionPatch) -> Result<Collection, String> {
+    collection_update(&open(&app)?, id, &patch)
+}
+
+#[tauri::command]
+fn delete_collection(app: tauri::AppHandle, id: i64) -> Result<(), String> {
+    collection_delete(&open(&app)?, id)
+}
+
+#[tauri::command]
+fn add_to_collection(app: tauri::AppHandle, id: i64, release_ids: Vec<i64>) -> Result<usize, String> {
+    collection_add(&mut open(&app)?, id, &release_ids)
+}
+
+#[tauri::command]
+fn remove_from_collection(app: tauri::AppHandle, id: i64, release_ids: Vec<i64>) -> Result<usize, String> {
+    collection_remove(&mut open(&app)?, id, &release_ids)
+}
+
+#[tauri::command]
+fn release_collections(app: tauri::AppHandle, release_id: i64) -> Result<Vec<i64>, String> {
+    collections_of_release(&open(&app)?, release_id)
+}
+
+/// Locked releases, optionally narrowed to `ids` — for "n stale · publishing
+/// locked by Samples" rather than a row left stale with no explanation.
+#[tauri::command]
+fn list_publish_locks(app: tauri::AppHandle, ids: Option<Vec<i64>>) -> Result<Vec<PublishLock>, String> {
+    publish_locks(&open(&app)?, ids.as_deref())
+}
+
+#[cfg(test)]
+mod collections_tests {
+    use super::*;
+
+    fn db(releases: usize) -> Connection {
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch(SCHEMA).unwrap();
+        for i in 0..releases {
+            c.execute(
+                "INSERT INTO releases (artist, title) VALUES (?1, ?2)",
+                params![format!("A{i}"), format!("T{i}")],
+            )
+            .unwrap();
+        }
+        c
+    }
+
+    fn members(c: &Connection, id: i64) -> Vec<i64> {
+        let mut s = c
+            .prepare("SELECT release_id FROM release_collections WHERE collection_id = ?1 ORDER BY 1")
+            .unwrap();
+        s.query_map([id], |r| r.get(0)).unwrap().map(Result::unwrap).collect()
+    }
+
+    #[test]
+    fn new_collections_are_locked_and_names_are_unique_while_open() {
+        let c = db(0);
+        let mixes = collection_create(&c, "  Mixes ", None).unwrap();
+        assert_eq!(mixes.name, "Mixes");
+        assert!(mixes.locked && !mixes.retired);
+        assert!(collection_create(&c, "mixes", None).is_err());
+        assert!(collection_create(&c, "   ", None).is_err());
+        // A retired name is free again — and un-retiring the old one is refused.
+        collection_update(&c, mixes.id, &CollectionPatch { retired: Some(true), ..Default::default() }).unwrap();
+        collection_create(&c, "Mixes", None).unwrap();
+        assert!(collection_update(&c, mixes.id, &CollectionPatch { retired: Some(false), ..Default::default() }).is_err());
+        assert_eq!(collections_list(&c, false).unwrap().len(), 1);
+        assert_eq!(collections_list(&c, true).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn filing_is_idempotent_and_skips_unknown_ids() {
+        let mut c = db(3);
+        let s = collection_create(&c, "Samples", None).unwrap();
+        assert_eq!(collection_add(&mut c, s.id, &[1, 2, 99]).unwrap(), 2);
+        assert_eq!(collection_add(&mut c, s.id, &[1, 2, 3]).unwrap(), 1);
+        assert_eq!(members(&c, s.id), vec![1, 2, 3]);
+        assert_eq!(collection_remove(&mut c, s.id, &[2]).unwrap(), 1);
+        assert_eq!(members(&c, s.id), vec![1, 3]);
+        assert_eq!(collection_get(&c, s.id).unwrap().count, 2);
+        assert!(collection_add(&mut c, 42, &[1]).is_err());
+    }
+
+    #[test]
+    fn delete_needs_retire_and_never_touches_releases() {
+        let mut c = db(2);
+        let a = collection_create(&c, "Apple Music", None).unwrap();
+        collection_add(&mut c, a.id, &[1, 2]).unwrap();
+        assert!(collection_delete(&c, a.id).is_err());
+        collection_update(&c, a.id, &CollectionPatch { retired: Some(true), ..Default::default() }).unwrap();
+        collection_delete(&c, a.id).unwrap();
+        let n: i64 = c.query_row("SELECT COUNT(*) FROM releases", [], |r| r.get(0)).unwrap();
+        let m: i64 = c.query_row("SELECT COUNT(*) FROM release_collections", [], |r| r.get(0)).unwrap();
+        assert_eq!((n, m), (2, 0));
+    }
+
+    #[test]
+    fn deleting_a_release_drops_only_its_memberships() {
+        // No PRAGMA foreign_keys here: the triggers must do it alone.
+        let mut c = db(2);
+        let a = collection_create(&c, "A", None).unwrap();
+        collection_add(&mut c, a.id, &[1, 2]).unwrap();
+        c.execute("DELETE FROM releases WHERE id = 1", []).unwrap();
+        assert_eq!(members(&c, a.id), vec![2]);
+        assert_eq!(collections_list(&c, false).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn any_locked_membership_blocks_publishing() {
+        let mut c = db(4);
+        let open_ = collection_create(&c, "Discography", None).unwrap();
+        collection_update(&c, open_.id, &CollectionPatch { locked: Some(false), ..Default::default() }).unwrap();
+        let samples = collection_create(&c, "Samples", None).unwrap();
+        let mixes = collection_create(&c, "Mixes", None).unwrap();
+        collection_add(&mut c, open_.id, &[1, 2, 3]).unwrap();
+        collection_add(&mut c, samples.id, &[2, 3]).unwrap();
+        collection_add(&mut c, mixes.id, &[3]).unwrap();
+        // 1: unlocked only → free. 4: unfiled → free. 2, 3: locked.
+        assert_eq!(
+            publish_locks(&c, None).unwrap(),
+            vec![
+                PublishLock { release_id: 2, collections: vec!["Samples".into()] },
+                PublishLock { release_id: 3, collections: vec!["Samples".into(), "Mixes".into()] },
+            ]
+        );
+        assert_eq!(lock_message(&publish_locks(&c, Some(&[3])).unwrap()[0]), "publishing locked by Samples, Mixes");
+        assert!(publish_locks(&c, Some(&[1, 4])).unwrap().is_empty());
+        // Retiring does not lift a lock; unlocking does.
+        collection_update(&c, samples.id, &CollectionPatch { retired: Some(true), ..Default::default() }).unwrap();
+        assert_eq!(publish_locks(&c, Some(&[2])).unwrap().len(), 1);
+        collection_update(&c, samples.id, &CollectionPatch { locked: Some(false), ..Default::default() }).unwrap();
+        assert!(publish_locks(&c, Some(&[2])).unwrap().is_empty());
+        assert_eq!(collections_of_release(&c, 3).unwrap(), vec![open_.id, samples.id, mixes.id]);
+    }
+
+    #[test]
+    fn scope_clause_narrows_to_the_open_collection() {
+        let mut c = db(5);
+        let m = collection_create(&c, "Mixes", None).unwrap();
+        collection_add(&mut c, m.id, &[2, 4]).unwrap();
+        let n = |scope: Option<i64>| -> i64 {
+            c.query_row(
+                &format!("SELECT COUNT(*) FROM (SELECT * FROM releases WHERE {SCOPE_CLAUSE})"),
+                params![scope],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        assert_eq!((n(None), n(Some(m.id)), n(Some(999))), (5, 2, 0));
+    }
+
+    #[test]
+    fn scoped_sql_shadows_releases_in_plain_and_with_queries() {
+        let mut c = db(4);
+        for col in ["genre_primary", "genre_secondary", "genre_tertiary", "genre_quaternary", "genre_quinary"] {
+            ensure_column(&c, "releases", col, "TEXT").unwrap();
+        }
+        c.execute("UPDATE releases SET medium = 'digital', genre_primary = 'ambient'", []).unwrap();
+        let m = collection_create(&c, "M", None).unwrap();
+        collection_add(&mut c, m.id, &[1, 3]).unwrap();
+        let plain = |s: Option<i64>| -> i64 {
+            c.query_row(&scoped_sql("SELECT COUNT(*) FROM releases WHERE medium = 'digital'", s), params![s], |r| r.get(0))
+                .unwrap()
+        };
+        assert_eq!((plain(None), plain(Some(m.id))), (4, 2));
+        let b = library_breakdown_from_conn(&c, Some(m.id)).unwrap();
+        assert_eq!(b.medium[0].count, 2);
+        assert_eq!(b.genre[0].count, 2);
+        assert_eq!(library_breakdown_from_conn(&c, None).unwrap().genre[0].count, 4);
+    }
+
+    #[test]
+    fn schema_is_reapplied_safely() {
+        let c = db(1);
+        collection_create(&c, "X", None).unwrap();
+        c.execute_batch(SCHEMA).unwrap();
+        assert_eq!(collections_list(&c, false).unwrap().len(), 1);
+    }
 }
 
 fn row_to_release(row: &rusqlite::Row) -> rusqlite::Result<Release> {
@@ -2657,6 +3134,26 @@ fn row_to_release(row: &rusqlite::Row) -> rusqlite::Result<Release> {
     })
 }
 
+/// "This release is in the open collection" — `?1` is the collection id, or
+/// NULL for all releases. Shared by the scoped aggregate queries.
+const SCOPE_CLAUSE: &str =
+    "?1 IS NULL OR id IN (SELECT release_id FROM release_collections WHERE collection_id = ?1)";
+
+/// Run an aggregate written against `releases` inside the open collection: a
+/// CTE named `releases` shadows the table (`main.releases` still names the
+/// table), so the query text is unchanged. Always bind the collection id as
+/// ?1; with none open the CTE is the whole table and never touches
+/// release_collections.
+fn scoped_sql(sql: &str, collection_id: Option<i64>) -> String {
+    let filter = if collection_id.is_some() { SCOPE_CLAUSE } else { "?1 IS NULL" };
+    let cte = format!("releases AS (SELECT * FROM main.releases WHERE {filter})");
+    let t = sql.trim_start();
+    match t.get(..5) {
+        Some(w) if w.eq_ignore_ascii_case("WITH ") => format!("WITH {cte}, {}", &t[5..]),
+        _ => format!("WITH {cte} {t}"),
+    }
+}
+
 const RELEASE_SELECT_COLS: &str =
     "id, artist, title, year, medium, format, label, catalog_number,
      country, condition, notes, source, file_path, cover_art_path,
@@ -2680,6 +3177,7 @@ fn list_releases(
     cover_link_filter: Option<String>,
     source_filter: Option<String>,
     source_link_filter: Option<String>,
+    collection_id: Option<i64>,
 ) -> Result<Vec<Release>, String> {
     let conn = open(&app)?;
     let q = query.unwrap_or_default();
@@ -2758,6 +3256,7 @@ fn list_releases(
         _ => "AND (?4 IS NULL OR source_label = ?4 COLLATE NOCASE)",
     };
 
+    // The open collection (a scope, not a filter): ?5, NULL = all releases.
     let select_sql = format!(
         "SELECT {cols}
          FROM releases
@@ -2772,6 +3271,8 @@ fn list_releases(
            {cover_link}
            {source_link}
            {source}
+           AND (?5 IS NULL OR id IN (SELECT release_id FROM release_collections
+                                     WHERE collection_id = ?5))
          ORDER BY artist COLLATE NOCASE, year, title COLLATE NOCASE",
         cols = RELEASE_SELECT_COLS,
         cover = cover_filter,
@@ -2787,7 +3288,7 @@ fn list_releases(
         .prepare(&select_sql)
         .map_err(|e| e.to_string())?;
     let rows = stmt
-        .query_map(params![q, q_like, medium, source_name], row_to_release)
+        .query_map(params![q, q_like, medium, source_name, collection_id], row_to_release)
         .map_err(|e| e.to_string())?;
     let mut out = Vec::new();
     for r in rows {
@@ -3032,43 +3533,45 @@ fn recount_tracks_blocking(app: tauri::AppHandle, force: Option<bool>) -> Result
 }
 
 #[tauri::command]
-fn get_stats(app: tauri::AppHandle) -> Result<Stats, String> {
+fn get_stats(app: tauri::AppHandle, collection_id: Option<i64>) -> Result<Stats, String> {
     let conn = open(&app)?;
+    // The headline counts narrow to the open collection (collections § 3).
+    let scoped = format!("(SELECT * FROM releases WHERE {})", SCOPE_CLAUSE);
     let total: i64 = conn
-        .query_row("SELECT COUNT(*) FROM releases", [], |r| r.get(0))
+        .query_row(&format!("SELECT COUNT(*) FROM {scoped}"), params![collection_id], |r| r.get(0))
         .map_err(|e| e.to_string())?;
     let physical: i64 = conn
         .query_row(
-            "SELECT COUNT(*) FROM releases WHERE medium = 'physical'",
-            [],
+            &format!("SELECT COUNT(*) FROM {scoped} WHERE medium = 'physical'"),
+            params![collection_id],
             |r| r.get(0),
         )
         .map_err(|e| e.to_string())?;
     let digital: i64 = conn
         .query_row(
-            "SELECT COUNT(*) FROM releases WHERE medium = 'digital'",
-            [],
+            &format!("SELECT COUNT(*) FROM {scoped} WHERE medium = 'digital'"),
+            params![collection_id],
             |r| r.get(0),
         )
         .map_err(|e| e.to_string())?;
     let unique_artists: i64 = conn
         .query_row(
-            "SELECT COUNT(DISTINCT artist COLLATE NOCASE) FROM releases",
-            [],
+            &format!("SELECT COUNT(DISTINCT artist COLLATE NOCASE) FROM {scoped}"),
+            params![collection_id],
             |r| r.get(0),
         )
         .map_err(|e| e.to_string())?;
     let year_min: Option<i32> = conn
         .query_row(
-            "SELECT MIN(year) FROM releases WHERE year IS NOT NULL",
-            [],
+            &format!("SELECT MIN(year) FROM {scoped} WHERE year IS NOT NULL"),
+            params![collection_id],
             |r| r.get(0),
         )
         .map_err(|e| e.to_string())?;
     let year_max: Option<i32> = conn
         .query_row(
-            "SELECT MAX(year) FROM releases WHERE year IS NOT NULL",
-            [],
+            &format!("SELECT MAX(year) FROM {scoped} WHERE year IS NOT NULL"),
+            params![collection_id],
             |r| r.get(0),
         )
         .map_err(|e| e.to_string())?;
@@ -3132,19 +3635,26 @@ pub struct LibraryBreakdown {
 /// dimensions (e.g. a price/value rollup mirroring Discogs) slot in as new
 /// fields on `LibraryBreakdown` without changing the row shape.
 #[tauri::command]
-fn get_library_breakdown(app: tauri::AppHandle) -> Result<LibraryBreakdown, String> {
+fn get_library_breakdown(
+    app: tauri::AppHandle,
+    collection_id: Option<i64>,
+) -> Result<LibraryBreakdown, String> {
     let conn = open(&app)?;
-    library_breakdown_from_conn(&conn)
+    library_breakdown_from_conn(&conn, collection_id)
 }
 
 /// Connection-level implementation of `get_library_breakdown`, factored out
 /// so the SQL can be exercised against an in-memory DB in tests without
 /// requiring a Tauri AppHandle.
-fn library_breakdown_from_conn(conn: &Connection) -> Result<LibraryBreakdown, String> {
+fn library_breakdown_from_conn(
+    conn: &Connection,
+    collection_id: Option<i64>,
+) -> Result<LibraryBreakdown, String> {
+    // Every query is scoped to the open collection (scoped_sql, ?1).
     let collect = |sql: &str| -> Result<Vec<BreakdownRow>, String> {
-        let mut stmt = conn.prepare(sql).map_err(|e| e.to_string())?;
+        let mut stmt = conn.prepare(&scoped_sql(sql, collection_id)).map_err(|e| e.to_string())?;
         let rows = stmt
-            .query_map([], |r| {
+            .query_map(params![collection_id], |r| {
                 Ok(BreakdownRow {
                     value: r.get::<_, String>(0)?,
                     count: r.get::<_, i64>(1)?,
@@ -3209,15 +3719,16 @@ fn library_breakdown_from_conn(conn: &Connection) -> Result<LibraryBreakdown, St
     let mut format_counts: std::collections::HashMap<&'static str, i64> =
         std::collections::HashMap::new();
     let mut stmt = conn
-        .prepare(
+        .prepare(&scoped_sql(
             "SELECT format, COUNT(*) AS n
              FROM releases
              WHERE format IS NOT NULL AND format <> ''
              GROUP BY format",
-        )
+            collection_id,
+        ))
         .map_err(|e| e.to_string())?;
     let raw = stmt
-        .query_map([], |r| {
+        .query_map(params![collection_id], |r| {
             Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
         })
         .map_err(|e| e.to_string())?;
@@ -4828,10 +5339,15 @@ fn decrement_orphaned(app: tauri::AppHandle) -> Result<i64, String> {
 }
 
 #[tauri::command]
-fn get_library_summary(app: tauri::AppHandle) -> Result<LibrarySummary, String> {
+fn get_library_summary(
+    app: tauri::AppHandle,
+    collection_id: Option<i64>,
+) -> Result<LibrarySummary, String> {
     let conn = open(&app)?;
+    // Counts narrow to the open collection; orphaned + last-scanned are about
+    // the library folder, not the catalogue, so they stay whole.
     let scalar = |sql: &str| -> Result<i64, String> {
-        conn.query_row(sql, [], |r| r.get::<_, i64>(0))
+        conn.query_row(&scoped_sql(sql, collection_id), params![collection_id], |r| r.get::<_, i64>(0))
             .map_err(|e| e.to_string())
     };
     let releases = scalar("SELECT COUNT(*) FROM releases")?;
@@ -8082,6 +8598,10 @@ pub struct PublishLibrarySummary {
     // never-published or already-retracted release — no live event to retract).
     pub skipped: usize,
     pub failed: usize,
+    // Rows refused because a locked collection holds them (§ 5a). Counted
+    // apart from `skipped` so the UI can say why. Always 0 when unpublishing:
+    // a lock never retracts and never blocks a retraction.
+    pub locked: usize,
 }
 
 fn push_tag(tags: &mut Vec<Tag>, name: &str, value: &str) -> Result<(), String> {
@@ -9120,6 +9640,15 @@ async fn merge_releases(
             cover_art_path, source_label, track_count, gp, gs, gt, gq4, gq5,
             musicbrainz_release_id,
         ],
+    )
+    .map_err(|e| e.to_string())?;
+    // The survivor is now both releases, so it joins every collection the
+    // loser was filed in (before the delete trigger drops the loser's rows).
+    // A lock comes with it — the safe direction.
+    tx.execute(
+        "INSERT OR IGNORE INTO release_collections (release_id, collection_id)
+         SELECT ?1, collection_id FROM release_collections WHERE release_id = ?2",
+        params![survivor_id, loser_id],
     )
     .map_err(|e| e.to_string())?;
     tx.execute("DELETE FROM releases WHERE id = ?1", params![loser_id])
@@ -11356,6 +11885,11 @@ async fn publish_release(
 
     let release: Release = {
         let conn = open(&app)?;
+        // The publishing lock (collections § 5a) — enforced here, not in the
+        // UI, because it is a safety property.
+        if let Some(lock) = publish_locks(&conn, Some(&[release_id]))?.first() {
+            return Err(lock_message(lock));
+        }
         let sql = format!(
             "SELECT {} FROM releases WHERE id = ?1",
             RELEASE_SELECT_COLS
@@ -11422,6 +11956,11 @@ async fn publish_ids(
     // operation can never drift from what the user sees (no filter re-derived
     // on the backend). Ids that vanished between resolve and send are skipped.
     let releases = resolve_release_ids(&app, &ids)?;
+    // The publishing lock (collections § 5a), decided once for the batch.
+    let locks: HashMap<i64, PublishLock> = publish_locks(&open(&app)?, Some(&ids))?
+        .into_iter()
+        .map(|l| (l.release_id, l))
+        .collect();
 
     let total = releases.len();
     let _ = app.emit("publish:started", total);
@@ -11432,9 +11971,15 @@ async fn publish_ids(
         published: 0,
         skipped: 0,
         failed: 0,
+        locked: 0,
     };
 
     for (i, r) in releases.iter().enumerate() {
+        if let Some(lock) = r.id.and_then(|id| locks.get(&id)) {
+            summary.locked += 1;
+            emit_publish_progress(&app, i + 1, total, r, vec![], one_error(&lock_message(lock)));
+            continue;
+        }
         let event = match release_event(&keys, r) {
             Ok(e) => e,
             Err(_) => {
@@ -11506,6 +12051,7 @@ async fn unpublish_ids(
         published: 0,
         skipped: 0,
         failed: 0,
+        locked: 0,
     };
 
     for (i, r) in releases.iter().enumerate() {
@@ -15323,6 +15869,14 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             lyrics_counts,
+            list_collections,
+            create_collection,
+            update_collection,
+            delete_collection,
+            add_to_collection,
+            remove_from_collection,
+            release_collections,
+            list_publish_locks,
             startup_status,
             set_last_seen_version,
             init_db,
@@ -16718,7 +17272,7 @@ mod stats {
     #[test]
     fn empty_db_yields_empty_breakdowns() {
         let conn = seed_conn(&[]);
-        let b = library_breakdown_from_conn(&conn).unwrap();
+        let b = library_breakdown_from_conn(&conn, None).unwrap();
         assert!(b.genre.is_empty());
         assert!(b.country.is_empty());
         assert!(b.year.is_empty());
@@ -16736,7 +17290,7 @@ mod stats {
             ("D", "4", None, None,             None, "UK", None, None, None),
             ("E", "5", None, Some(""),         None, "UK", None, None, None),
         ]);
-        let b = library_breakdown_from_conn(&conn).unwrap();
+        let b = library_breakdown_from_conn(&conn, None).unwrap();
         let m: Vec<_> = b.medium.iter().map(|r| (r.value.as_str(), r.count)).collect();
         assert_eq!(m, vec![("digital", 2), ("physical", 1)]);
     }
@@ -16750,7 +17304,7 @@ mod stats {
             ("C", "3", Some(2022), None, None, "UK", Some("L2"), Some("electronic"), Some("downtempo")),
             ("D", "4", Some(2023), None, None, "US", Some("L2"), Some("jazz"),       None),
         ]);
-        let b = library_breakdown_from_conn(&conn).unwrap();
+        let b = library_breakdown_from_conn(&conn, None).unwrap();
         let v: Vec<_> = b.genre.iter().map(|r| (r.value.as_str(), r.count)).collect();
         assert_eq!(v, vec![("electronic", 3), ("downtempo", 2), ("jazz", 1)]);
     }
@@ -16761,7 +17315,7 @@ mod stats {
             ("A", "1", None, None, None, "UK", None, Some("techno"), Some("")),
             ("B", "2", None, None, None, "UK", None, None,           None),
         ]);
-        let b = library_breakdown_from_conn(&conn).unwrap();
+        let b = library_breakdown_from_conn(&conn, None).unwrap();
         let v: Vec<_> = b.genre.iter().map(|r| (r.value.as_str(), r.count)).collect();
         // Empty string in secondary must NOT become a "" row.
         assert_eq!(v, vec![("techno", 1)]);
@@ -16776,7 +17330,7 @@ mod stats {
             ("D", "4", None, None, None, "",   None, None, None),
             ("E", "5", None, None, None, "",   None, None, None),
         ]);
-        let b = library_breakdown_from_conn(&conn).unwrap();
+        let b = library_breakdown_from_conn(&conn, None).unwrap();
         let v: Vec<_> = b.country.iter().map(|r| (r.value.as_str(), r.count)).collect();
         assert_eq!(v, vec![("UK", 2), ("US", 1)]);
     }
@@ -16790,7 +17344,7 @@ mod stats {
             ("D", "4", Some(2020), None, None, "UK", None, None, None),
             ("E", "5", Some(1992), None, None, "UK", None, None, None),
         ]);
-        let b = library_breakdown_from_conn(&conn).unwrap();
+        let b = library_breakdown_from_conn(&conn, None).unwrap();
         let v: Vec<_> = b.year.iter().map(|r| (r.value.as_str(), r.count)).collect();
         assert_eq!(v, vec![("1968", 1), ("1992", 1), ("2020", 2)]);
     }
@@ -16804,7 +17358,7 @@ mod stats {
             ("D", "4", None, None, None, "UK", Some("Apollo"),  None, None),
             ("E", "5", None, None, None, "UK", Some("Rephlex"), None, None),
         ]);
-        let b = library_breakdown_from_conn(&conn).unwrap();
+        let b = library_breakdown_from_conn(&conn, None).unwrap();
         // Warp=2, Apollo=2 (tie -> alpha) then Rephlex=1.
         let l: Vec<_> = b.label.iter().map(|r| (r.value.as_str(), r.count)).collect();
         assert_eq!(l, vec![("Apollo", 2), ("Warp", 2), ("Rephlex", 1)]);
@@ -16830,7 +17384,7 @@ mod stats {
             // NULL format drops out — no bucket.
             ("N",  "14", None, None, None,                  "UK", None, None, None),
         ]);
-        let b = library_breakdown_from_conn(&conn).unwrap();
+        let b = library_breakdown_from_conn(&conn, None).unwrap();
         let f: Vec<_> = b.format.iter().map(|r| (r.value.as_str(), r.count)).collect();
         // count DESC, alpha tiebreak: lossy=3 leads; then the two count-2
         // buckets (lossless and vinyl_12 — 12" + LP both land in vinyl_12)

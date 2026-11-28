@@ -126,6 +126,7 @@ import {
   publishStateMeta,
   publishStateOf,
 } from "../lib/publishState";
+import { useScope } from "../lib/collections";
 import { cn } from "../lib/cn";
 import { requestSetup } from "../lib/startupChecks";
 import {
@@ -151,6 +152,9 @@ export interface FilterContext {
   coverLinkFilter: CoverLinkFilter | null;
   sourceFilter: SourceFilter | null;
   sourceLinkFilter: SourceLinkFilter | null;
+  /** The open collection's name — not a filter but a scope; carried here so
+   *  the bulk ops and their description say what the list really is. */
+  collection: string | null;
   count: number;
   visibleIds: number[];
 }
@@ -201,6 +205,8 @@ export function ReleaseList({
   layout,
   onLayoutChange,
 }: Props) {
+  // The open collection (a scope above the filters) — the query narrows to it.
+  const { scopeId, current: openCollection } = useScope();
   const [query, setQuery] = useState("");
   const [medium, setMedium] = useState<MediumFilter>("");
   const [publishStateFilter, setPublishStateFilter] =
@@ -1513,6 +1519,7 @@ export function ReleaseList({
         coverLinkFilter || undefined,
         sourceFilter || undefined,
         sourceLinkFilter || undefined,
+        scopeId,
       );
       setItems(list);
     } catch (e) {
@@ -1525,7 +1532,7 @@ export function ReleaseList({
   useEffect(() => {
     reload();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [reloadKey, medium, publishStateFilter, labelFilter, genreFilter, videoFilter, coverLinkFilter, sourceFilter, sourceLinkFilter]);
+  }, [reloadKey, scopeId, medium, publishStateFilter, labelFilter, genreFilter, videoFilter, coverLinkFilter, sourceFilter, sourceLinkFilter]);
 
   // Suspect-duplicate group count for the toolbar badge (non-dismissed only).
   // Cheap read; refreshed on the same beat as the list.
@@ -1576,6 +1583,7 @@ export function ReleaseList({
       coverLinkFilter: coverLinkFilter === "" ? null : coverLinkFilter,
       sourceFilter: sourceFilter === "" ? null : sourceFilter,
       sourceLinkFilter: sourceLinkFilter === "" ? null : sourceLinkFilter,
+      collection: openCollection?.name ?? null,
       count: items.length,
       visibleIds,
     });
@@ -1590,6 +1598,7 @@ export function ReleaseList({
     coverLinkFilter,
     sourceFilter,
     sourceLinkFilter,
+    openCollection?.name,
     visibleIdsKey,
     onFilterChange,
   ]);
@@ -3399,6 +3408,7 @@ function SourceFilterMenu({
 }) {
   const [open, setOpen] = useState(false);
   const [sources, setSources] = useState<SourceCount[]>([]);
+  const { scopeId } = useScope();
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!open) return;
@@ -3413,7 +3423,8 @@ function SourceFilterMenu({
   useEffect(() => {
     if (!open) return;
     let cancelled = false;
-    listDistinctSources()
+    // Counted inside the open collection, like the list it filters.
+    listDistinctSources(scopeId)
       .then((s) => {
         if (!cancelled) setSources(s);
       })
@@ -3421,7 +3432,7 @@ function SourceFilterMenu({
     return () => {
       cancelled = true;
     };
-  }, [open, reloadKey]);
+  }, [open, reloadKey, scopeId]);
 
   const chosen = value.startsWith("source:") ? value.slice("source:".length) : null;
   const chosenColor = chosen ? (sourceColor(chosen) ?? "rgb(var(--c-muted))") : null;

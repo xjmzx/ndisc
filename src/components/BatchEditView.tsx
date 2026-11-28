@@ -11,6 +11,7 @@ import {
   type Release,
 } from "../lib/tauri";
 import { cn } from "../lib/cn";
+import { useScope } from "../lib/collections";
 import {
   hasBandcampReceipt,
   isHttpUrl,
@@ -120,6 +121,8 @@ export function BatchEditView({
   reloadKey: number;
   relays: string[];
 }) {
+  // The open collection — the table lists only its releases.
+  const { scopeId } = useScope();
   const [rows, setRows] = useState<Release[]>([]);
   const [loading, setLoading] = useState(true);
   const [sortKey, setSortKey] = useState<SortKey>("artist");
@@ -149,7 +152,11 @@ export function BatchEditView({
   const load = useCallback(() => {
     let cancelled = false;
     setLoading(true);
-    listReleases()
+    listReleases(
+      undefined, undefined, undefined, undefined, undefined,
+      undefined, undefined, undefined, undefined, undefined,
+      scopeId, // the open collection — the table stays inside it
+    )
       .then((rs) => {
         if (!cancelled) setRows(rs);
       })
@@ -162,7 +169,7 @@ export function BatchEditView({
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [scopeId]);
 
   useEffect(() => load(), [reloadKey, load]);
 

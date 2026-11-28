@@ -36,6 +36,7 @@ import { Section } from "./Section";
 import { CoverArt } from "./CoverArt";
 import { TickBox } from "./TickBox";
 import { GenrePicker } from "./GenrePicker";
+import { ReleaseCollectionChips } from "./CollectionScope";
 import { FeedbackArea, type FeedbackTone } from "./FeedbackArea";
 import { CountBadge, LeafDots } from "./LeafIcon";
 import { SUBTLE_BUTTON_CLS } from "../lib/buttonStyles";
@@ -362,6 +363,10 @@ export function ReleaseDetail({
     ].filter(Boolean);
     setLatestOp({ kind: "info", text: `Merged. ${parts.join("; ")}.` });
   }
+
+  // Locked collections holding this release (collections § 5a). The Rust
+  // publish refuses it anyway; this only says so before you click.
+  const [lockedBy, setLockedBy] = useState<string[]>([]);
 
   async function onPublish() {
     if (!release.id) return;
@@ -1080,6 +1085,16 @@ export function ReleaseDetail({
           value={genreSlots(release).filter((g): g is string => !!g)}
           onChange={saveGenreList}
         />
+        {/* Filing — local curation, never on the wire, so no stale marking. */}
+        {release.id != null && (
+          <div className="mt-2">
+            <ReleaseCollectionChips
+              releaseId={release.id}
+              onLocks={setLockedBy}
+              onChanged={() => onChanged({ ...release })}
+            />
+          </div>
+        )}
       </div>
       </div>
 
@@ -1087,10 +1102,12 @@ export function ReleaseDetail({
         <div className="flex flex-wrap gap-x-2 gap-y-2 items-center">
           <button
             onClick={onPublish}
-            disabled={publishing || unpublishing || relays.length === 0}
+            disabled={publishing || unpublishing || relays.length === 0 || lockedBy.length > 0}
             className={ACTION_ICON_BUTTON_CLS}
             title={
-              relays.length === 0
+              lockedBy.length > 0
+                ? `Publishing locked by ${lockedBy.join(", ")} — unlock the collection to publish`
+                : relays.length === 0
                 ? "Add a relay in the Nostr panel first"
                 : publishing
                   ? "publishing…"

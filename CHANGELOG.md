@@ -23,6 +23,48 @@ wave; an app-only change bumps ndisc alone. See
 
 ## Unreleased
 
+## 0.11.0 — 2026-11-29
+
+### Added
+- **Collections.** Several named sets of releases in one catalogue, such as
+  a Bandcamp library beside an Apple Music one, or mixes and samples kept
+  apart from albums. A release can be in several collections or in none;
+  **unfiled** is a normal state, and no collection is made for you.
+  Design: `docs/collections-design-2026-11-27.md` (stage 2).
+- **A collection is opened, not filtered.** A chip beside the version chip
+  says which catalogue you are in. Open a collection and every view stays
+  inside it: Home's list, Stats, the Table, Current's release picker, the
+  header's counts, the source counts and *Export markdown*. The app always
+  starts at **All releases**, which is never narrowed by anything a
+  collection says.
+- **Filing.** Filter the release list, open the chip and *File* what the
+  list shows into a collection. With one open, *Remove these* takes the
+  shown releases out again. On a release's card, a chip per collection
+  files or unfiles that one release.
+- **Rename, retire, delete.** From the chip's menu. A retired collection is
+  hidden but keeps its filing; only a retired collection can be deleted,
+  after a confirm. Deleting one never touches its releases.
+- **Publishing locks.** A new collection is **locked**: nothing filed in it
+  publishes until you unlock it (unlocking asks first). A release in any
+  locked collection is refused by Publish and skipped by bulk publish,
+  and the strip says how many won't publish and why. A lock never
+  retracts what is already published, and never blocks an unpublish.
+  Enforced in Rust at both publish paths, not only in the UI.
+
+### Changed
+- **Merging two releases** files the survivor into every collection the
+  other was in.
+- **The publish strip** names an open collection in its filter line
+  (`in Mixes`) and counts its releases rather than offering to publish
+  the whole library.
+
+### Notes
+- Two new tables, `collections` and `release_collections`, created on
+  first open. Nothing published changes: collections are local and carry
+  no wire tag yet (stage 3, optional).
+- Known gap: undoing a release delete brings it back without its
+  collections.
+
 ## 0.10.6 — 2026-11-27
 
 ### Added

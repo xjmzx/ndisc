@@ -10,6 +10,7 @@ import {
   type LibraryBreakdown,
   type BreakdownRow,
 } from "../lib/tauri";
+import { useScope } from "../lib/collections";
 
 type LoadState =
   | { kind: "loading" }
@@ -30,6 +31,8 @@ const DOMINANT_SKEW = 0.33;
 // own data fetch and re-fetches when `reloadKey` changes so newly added /
 // removed releases reflect in the breakdowns without a manual refresh.
 export function StatsView({ reloadKey }: { reloadKey: number }) {
+  // The open collection: every breakdown is that collection's.
+  const { scopeId } = useScope();
   const [state, setState] = useState<LoadState>({ kind: "loading" });
   const [page, setPage] = useState<StatsPage>(readStatsPage);
   const choosePage = (next: StatsPage) => {
@@ -42,7 +45,7 @@ export function StatsView({ reloadKey }: { reloadKey: number }) {
   useEffect(() => {
     let cancelled = false;
     setState({ kind: "loading" });
-    Promise.all([getLibraryBreakdown(), listDistinctSources()])
+    Promise.all([getLibraryBreakdown(scopeId), listDistinctSources(scopeId)])
       .then(([data, sources]) => {
         if (!cancelled)
           setState({
@@ -57,7 +60,7 @@ export function StatsView({ reloadKey }: { reloadKey: number }) {
     return () => {
       cancelled = true;
     };
-  }, [reloadKey]);
+  }, [reloadKey, scopeId]);
 
   if (state.kind === "loading") {
     return (

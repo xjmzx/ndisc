@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import {
   AlertTriangle,
   Circle,
+  Lock,
   Copy,
   KeyRound,
   ShieldCheck,
@@ -19,6 +20,7 @@ import {
   importKeypair,
   publishByIds,
   unpublishByIds,
+  listPublishLocks,
   type PublishLibrarySummary,
   publishBlossomServers,
   type PublishProgress,
@@ -68,6 +70,7 @@ export interface ProfileMeta {
 // dialog shows, so an omission would misrepresent the affected set.
 export function isFilterActive(f: FilterContext): boolean {
   return (
+    f.collection !== null ||
     f.query.trim() !== "" ||
     f.medium !== null ||
     f.publishStateFilter !== null ||
@@ -99,7 +102,37 @@ export function describeFilter(f: FilterContext): string {
   if (f.sourceLinkFilter === "with_source") parts.push("has source link");
   if (f.sourceLinkFilter === "without_source") parts.push("no source link");
   if (f.query.trim()) parts.push(`search "${f.query.trim()}"`);
+  // The scope leads: it is what the filters are narrowing.
+  if (f.collection) parts.unshift(`in ${f.collection}`);
   return parts.join(", ");
+}
+
+/** The locked releases among `ids`, and which collections lock them — so the
+ *  strip says why some won't publish (collections § 5a) rather than leaving
+ *  them stale with no explanation. Re-read whenever the list changes. */
+function usePublishLocks(ids: number[]): { count: number; names: string[] } {
+  const key = ids.join(",");
+  const [locks, setLocks] = useState<{ count: number; names: string[] }>({ count: 0, names: [] });
+  useEffect(() => {
+    let alive = true;
+    if (ids.length === 0) {
+      setLocks({ count: 0, names: [] });
+      return;
+    }
+    listPublishLocks(ids)
+      .then((ls) => {
+        if (!alive) return;
+        const names: string[] = [];
+        for (const l of ls) for (const n of l.collections) if (!names.includes(n)) names.push(n);
+        setLocks({ count: ls.length, names });
+      })
+      .catch(() => alive && setLocks({ count: 0, names: [] }));
+    return () => {
+      alive = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key]);
+  return locks;
 }
 
 export function NostrPanel({
@@ -545,11 +578,29 @@ function PublishLibraryBlock({
   onAcknowledgeDone,
 }: PublishLibraryBlockProps) {
   const filterActive = isFilterActive(filterContext);
-  const countLabel = `${filterContext.count.toLocaleString()} filtered release${
+  // A collection open with no filter on top: the list IS the collection.
+  const onlyScope = filterContext.collection !== null &&
+    !isFilterActive({ ...filterContext, collection: null });
+  const countLabel = `${filterContext.count.toLocaleString()} ${onlyScope ? "" : "filtered "}release${
     filterContext.count === 1 ? "" : "s"
   }`;
   const filterDescription = filterActive ? describeFilter(filterContext) : "";
   const disabled = relayCount === 0 || filterContext.count === 0;
+  const locks = usePublishLocks(filterContext.visibleIds);
+  const lockedBy = locks.names.join(", ");
+  const lockNote =
+    locks.count > 0 ? (
+      <div
+        className="mt-1 flex items-center justify-center gap-1 text-[10px] text-warn"
+        title="A locked collection blocks new publishes of its releases. It never retracts anything already published, so an edited release stays stale until the collection is unlocked."
+      >
+        <Lock size={10} className="shrink-0" />
+        <span className="truncate">
+          {locks.count === filterContext.count ? "all " : ""}
+          {locks.count.toLocaleString()} won’t publish · publishing locked by {lockedBy}
+        </span>
+      </div>
+    ) : null;
   if (phase === "idle") {
     return (
       <>
@@ -588,6 +639,7 @@ function PublishLibraryBlock({
             filter: {filterDescription}
           </div>
         )}
+        {lockNote}
         {error && <div className="mt-2 text-alert text-xs">{error}</div>}
       </>
     );
@@ -617,9 +669,17 @@ function PublishLibraryBlock({
             ? "Publishing is public and permanent:"
             : "Unpublishing broadcasts deletions:"}{" "}
           <span className="text-fg">
-            {(count ?? filterContext.count).toLocaleString()}{" "}
+            {(action === "publish"
+              ? (count ?? filterContext.count) - locks.count
+              : (count ?? filterContext.count)
+            ).toLocaleString()}{" "}
             {action === "publish" ? "kind:31237" : "kind:5"}
           </span>
+          {action === "publish" && locks.count > 0 && (
+            <span className="text-warn font-normal">
+              {" "}· {locks.count.toLocaleString()} locked, skipped
+            </span>
+          )}
         </span>
         <button
           onClick={onCancel}
@@ -687,7 +747,7 @@ function PublishLibraryBlock({
         <div
           className={cn(
             "grid gap-2 text-xs",
-            summary.skipped > 0 ? "grid-cols-4" : "grid-cols-3",
+            GRID_COLS[3 + (summary.skipped > 0 ? 1 : 0) + (summary.locked > 0 ? 1 : 0)],
           )}
         >
           <Tile label="total" value={summary.total} />
@@ -698,6 +758,9 @@ function PublishLibraryBlock({
           />
           {summary.skipped > 0 && (
             <Tile label="skipped" value={summary.skipped} />
+          )}
+          {summary.locked > 0 && (
+            <Tile label="locked" value={summary.locked} />
           )}
           <Tile label="failed" value={summary.failed} tone="alert" />
         </div>
@@ -716,6 +779,14 @@ function PublishLibraryBlock({
 
   return null;
 }
+
+// Summary tiles: total · done · failed, plus skipped and locked when non-zero.
+// Literal class names so Tailwind keeps them.
+const GRID_COLS: Record<number, string> = {
+  3: "grid-cols-3",
+  4: "grid-cols-4",
+  5: "grid-cols-5",
+};
 
 function Tile({
   label,

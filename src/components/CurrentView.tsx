@@ -42,6 +42,7 @@ import {
   type Release,
   type FeedDraft,
 } from "../lib/tauri";
+import { useScope } from "../lib/collections";
 import { releaseIdFromRef, releaseRef, type FeedNote } from "../lib/feed";
 import { contributorNotes } from "../lib/curation";
 import { useFeed } from "../hooks/useFeed";
@@ -100,12 +101,39 @@ export function CurrentView({ npub, relays, blossomServers, reloadKey }: Props) 
     };
   }, [reloadKey]);
 
+  // The open collection narrows the release picker. Matching published notes
+  // to releases (byId) stays whole: a note about a release in another
+  // collection is still about that release.
+  const { scopeId } = useScope();
+  const [scopedIds, setScopedIds] = useState<Set<number> | null>(null);
+  useEffect(() => {
+    if (scopeId == null) {
+      setScopedIds(null);
+      return;
+    }
+    let alive = true;
+    listReleases(
+      undefined, undefined, undefined, undefined, undefined,
+      undefined, undefined, undefined, undefined, undefined,
+      scopeId,
+    )
+      .then((rs) => {
+        if (alive) setScopedIds(new Set(rs.flatMap((r) => (r.id != null ? [r.id] : []))));
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [scopeId, reloadKey]);
+
   const releaseOptions = useMemo(
     () =>
-      [...byId.values()].sort((a, b) =>
-        `${a.artist} ${a.title}`.localeCompare(`${b.artist} ${b.title}`),
-      ),
-    [byId],
+      [...byId.values()]
+        .filter((r) => !scopedIds || (r.id != null && scopedIds.has(r.id)))
+        .sort((a, b) =>
+          `${a.artist} ${a.title}`.localeCompare(`${b.artist} ${b.title}`),
+        ),
+    [byId, scopedIds],
   );
 
   // Drafts (local authoring) + the compose form (editing != null shows it).
