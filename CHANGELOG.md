@@ -23,6 +23,26 @@ wave; an app-only change bumps ndisc alone. See
 
 ## Unreleased
 
+### Fixed
+- **The Apple Music import no longer turns away an album because another
+  album in the same export has a similar name.** Its duplicate key ignores
+  bracketed qualifiers and a trailing EP/Single, which is right for finding
+  one album under two spellings and wrong for two albums: it collapsed
+  *Halloween* into *Halloween (Part Two)*, both of Killing Joke's *Change*
+  mix sets into one, and three EPs into the albums they share a name with.
+  Where an album has a folder of its own that no release has claimed, that
+  folder is now its identity and the key no longer gates it; an album with
+  no folder is unchanged. On this Mac's 1,325-album library that is 15 real
+  releases recovered, taking the import from 1,307 to 1,322. An album the
+  catalogue already holds is still skipped, and two albums in one folder are
+  still one release.
+- **The import dry run now predicts what the import does.** It did not model
+  the `file_path` check added in 0.10.6, so it promised one release more than
+  it delivered, and its *in catalogue* count silently included albums that
+  were nothing of the kind. It now reports the three reasons apart: already
+  in the catalogue, folder claimed by another album, and (with no folder) a
+  repeat of another album.
+
 ## 0.11.0 — 2026-11-29
 
 ### Added

@@ -531,6 +531,11 @@ export interface ScanAppleReport {
   partial: number;
   /** Already in the catalogue — skipped on import. */
   existing: number;
+  /** Folder claimed by another album first — a real album, lost to a shared
+   *  folder rather than a duplicate. */
+  folderTaken: number;
+  /** No folder of its own, and its match key clashes with another album's. */
+  duplicate: number;
   newFull: number;
   newPartial: number;
   /** Albums whose tracks agree on one folder — the ones that get a file path. */

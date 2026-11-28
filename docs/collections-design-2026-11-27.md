@@ -458,6 +458,25 @@ one so an album turned away on its path does not consume its key.
 | Various Artists — *2oo* | *2Oo* | case only |
 | Various Artists — *Warp20 (Unheard)* | *Warp20 (Recreated) [Bonus Track Version]* | bracket |
 
+**Fixed the same day — 15 of the 16 now import.** Every one of the 15 has a
+folder of its own, and all 15 are on disk; not one shares a folder with the
+album that beat it. That is the whole argument: `match_key` earns its
+looseness against the *catalogue*, where a release's `file_path` points
+wherever its own files are and the title is all there is to compare, but
+against the rest of the export the folder is a better identity than a
+loosened title, and the `file_path` check already guarantees no two albums
+claim one. So the key now gates only an album with **no** folder. The
+catalogue check is untouched, and one folder is still one release. Against a
+copy of the live catalogue: **1,322 imported, 3 skipped, no errors, and a
+second run imports 0.** The dry run models the same rule now, and counts the
+three reasons apart instead of calling all of them *in catalogue*.
+
+Two of the recovered pairs read as one release in the list — *Moog Acid* and
+*Lifeforms* each appear twice, the album and the EP, because Apple's ` - EP`
+suffix becomes `category` rather than part of the title. They differ by
+category and track count, and the catalogue already had a pair of that shape
+(Seefeel's *Sol.Hz* in FLAC and MP3), so nothing new is asked of the UI.
+
 **Roughly half of those 15 are different releases, not editions of one
 album** — *Change*'s two mix sets, *Halloween* against *Halloween (Part Two)*,
 *Warp20 (Unheard)* against *(Recreated)*, *Aerial* against its sampler, two
@@ -467,12 +486,11 @@ skips an album and never duplicates or changes one, so nothing is damaged —
 but about eight real releases silently do not arrive, and the operator is not
 told which.
 
-**The summary cannot tell the three reasons apart.** `skipped` is one counter
-for "already in the catalogue", "its folder is taken" and "another album in
-this export got there first", and `errors` stays empty for all of them. A
-reason per skip — or simply a list of what was passed over — would make a
-re-import readable; it is not built, and it is the one thing this import is
-missing now that `file_path` is filled.
+**The import's own summary still cannot tell the reasons apart.** `skipped` is
+one counter for "already in the catalogue" and "its folder is taken", and
+`errors` stays empty for both. The dry run was split on 2026-11-29 and the
+count it conflated is down from 18 to 3, so the pressure is off; a reason per
+skip in `ImportSummary` would still read better, and is not built.
 
 **Subscription downloads are out, firmly (2026-11-27).** ndisc is about files
 the user has, not files they have access to. A streaming subscription's

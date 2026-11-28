@@ -14572,8 +14572,14 @@ pub struct ScanAppleReport {
     pub albums: usize,
     pub full: usize,
     pub partial: usize,
-    /// Albums already in the catalogue — skipped on import.
+    /// Albums the catalogue already holds — skipped on import.
     pub existing: usize,
+    /// Albums whose folder another album got to first, in this export or in
+    /// the catalogue. A real album lost to a shared folder, not a duplicate.
+    pub folder_taken: usize,
+    /// Albums with no folder of their own that clash with another album's
+    /// match key. The only clash that still skips (2026-11-29).
+    pub duplicate: usize,
     pub new_full: usize,
     pub new_partial: usize,
     /// Albums whose tracks agree on one folder — the ones that can carry a
@@ -14618,7 +14624,13 @@ fn catalogue_keys(conn: &Connection) -> Result<HashSet<String>, String> {
 fn scan_apple_xml(app: tauri::AppHandle, path: String) -> Result<ScanAppleReport, String> {
     let lib = apple_import::read_library(std::path::Path::new(&path))?;
     let conn = open(&app)?;
-    let mut keys = catalogue_keys(&conn)?;
+    // The same two sets, the same order, as `import_apple_albums` — a dry run
+    // that does not model the file_path check predicts a larger import than
+    // it performs.
+    let catalogue = catalogue_keys(&conn)?;
+    let mut taken: HashSet<String> = HashSet::new();
+    let mut paths = string_set(&conn, "SELECT file_path FROM releases WHERE TRIM(COALESCE(file_path,'')) <> ''")?;
+    let merged = string_set(&conn, "SELECT path FROM merged_paths")?;
     let mut report = ScanAppleReport {
         tracks: lib.tracks,
         skipped_tracks: lib.skipped_tracks,
@@ -14626,6 +14638,8 @@ fn scan_apple_xml(app: tauri::AppHandle, path: String) -> Result<ScanAppleReport
         full: 0,
         partial: 0,
         existing: 0,
+        folder_taken: 0,
+        duplicate: 0,
         new_full: 0,
         new_partial: 0,
         with_path: 0,
@@ -14643,10 +14657,22 @@ fn scan_apple_xml(app: tauri::AppHandle, path: String) -> Result<ScanAppleReport
         } else {
             report.partial += 1;
         }
-        // insert() also catches two albums in the export with the same key.
-        if !keys.insert(apple_import::match_key(&a.artist, &a.title)) {
+        if let Some(dir) = a.dir.as_deref() {
+            if merged.contains(dir) || !paths.insert(dir.to_string()) {
+                report.folder_taken += 1;
+                continue;
+            }
+        }
+        let key = apple_import::match_key(&a.artist, &a.title);
+        if catalogue.contains(&key) {
             report.existing += 1;
-        } else if a.full {
+            continue;
+        }
+        if !taken.insert(key) && a.dir.is_none() {
+            report.duplicate += 1;
+            continue;
+        }
+        if a.full {
             report.new_full += 1;
         } else {
             report.new_partial += 1;
@@ -14693,7 +14719,13 @@ fn import_apple_albums(
         ignored: 0,
         errors: Vec::new(),
     };
-    let mut keys = catalogue_keys(conn)?;
+    // Two key sets, because they answer different questions (2026-11-29).
+    // `catalogue` is what the database already holds, and is the only reason
+    // a match-key clash should turn an album away. `taken` is what this
+    // export has claimed so far, and gates ONLY an album with no folder of
+    // its own — see the loop.
+    let catalogue = catalogue_keys(conn)?;
+    let mut taken: HashSet<String> = HashSet::new();
     // The folder import de-duplicates on `file_path` ALONE, so this one has to
     // as well now that it fills that column (2026-11-28): without it, a folder
     // scan of the same tree and this import would each create their own copy
@@ -14723,7 +14755,24 @@ fn import_apple_albums(
                 continue;
             }
         }
-        if !keys.insert(apple_import::match_key(&a.artist, &a.title)) {
+        let key = apple_import::match_key(&a.artist, &a.title);
+        // Already in the catalogue: the loosened key is all there is to go on,
+        // since an existing release's file_path is wherever its own files are.
+        if catalogue.contains(&key) {
+            summary.skipped += 1;
+            continue;
+        }
+        // Against the REST OF THE EXPORT the folder is the identity, not the
+        // key (2026-11-29). `match_key` ignores bracketed qualifiers and a
+        // trailing EP/Single, which is right for finding one album under two
+        // spellings but wrong for two albums: it collapsed "Halloween" into
+        // "Halloween (Part Two)" and three EPs into the albums they share a
+        // name with — 15 real releases on this Mac's 1,325-album export. An
+        // album with a folder no release has claimed cannot be a duplicate of
+        // something this import already inserted, because `paths` above would
+        // have caught it. So only an album with NO folder is turned away here.
+        let fresh = taken.insert(key);
+        if !fresh && a.dir.is_none() {
             summary.skipped += 1;
             continue;
         }
@@ -14761,6 +14810,145 @@ fn import_apple_albums(
     }
     tx.commit().map_err(|e| e.to_string())?;
     Ok(summary)
+}
+
+#[cfg(test)]
+mod apple_import_identity {
+    use super::*;
+
+    fn album(artist: &str, title: &str, dir: Option<&str>) -> apple_import::AppleAlbum {
+        apple_import::AppleAlbum {
+            artist: artist.into(),
+            title: title.into(),
+            category: "album",
+            year: None,
+            format: "AAC 256".into(),
+            held: 1,
+            track_total: Some(1),
+            disc_total: None,
+            full: true,
+            genre: None,
+            dir: dir.map(str::to_string),
+            located: i64::from(dir.is_some()),
+        }
+    }
+
+    // `open()` adds these with `ensure_column` and needs an AppHandle, so a
+    // test connection adds by hand the ones this import writes.
+    fn db() -> Connection {
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch(SCHEMA).unwrap();
+        for (col, ty) in [
+            ("release_type", "TEXT"),
+            ("category", "TEXT"),
+            ("genre_primary", "TEXT"),
+            ("track_count", "INTEGER"),
+            ("track_total", "INTEGER"),
+            ("disc_total", "INTEGER"),
+            ("source_label", "TEXT"),
+        ] {
+            ensure_column(&c, "releases", col, ty).unwrap();
+        }
+        c
+    }
+
+    fn run(c: &mut Connection, albums: &[apple_import::AppleAlbum]) -> ImportSummary {
+        let out = import_apple_albums(c, albums, false, |_, _, _| {}).unwrap();
+        assert!(out.errors.is_empty(), "{:?}", out.errors);
+        out
+    }
+
+    fn paths(c: &Connection) -> Vec<String> {
+        let mut s = c
+            .prepare("SELECT COALESCE(file_path,'') FROM releases ORDER BY id")
+            .unwrap();
+        s.query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect()
+    }
+
+    /// The real shape on this Mac's export: an EP and an album of the same
+    /// name, in folders of their own. `match_key` ignores the ` - EP`, so
+    /// before 2026-11-29 the second was skipped as a duplicate.
+    #[test]
+    fn two_folders_are_two_albums_however_their_keys_read() {
+        let mut c = db();
+        let out = run(
+            &mut c,
+            &[
+                album("The Future Sound of London", "Lifeforms", Some("/m/FSOL/Lifeforms")),
+                album("The Future Sound of London", "Lifeforms", Some("/m/FSOL/Lifeforms - EP")),
+            ],
+        );
+        assert_eq!((out.imported, out.skipped), (2, 0));
+        assert_eq!(paths(&c), ["/m/FSOL/Lifeforms", "/m/FSOL/Lifeforms - EP"]);
+    }
+
+    /// One folder cannot be two releases, so the path check still turns the
+    /// second away — Apple files both albums called "Classics" together.
+    #[test]
+    fn one_folder_is_still_one_release() {
+        let mut c = db();
+        let out = run(
+            &mut c,
+            &[
+                album("Aphex Twin", "Classics", Some("/m/Compilations/Classics")),
+                album("Model 500", "Classics", Some("/m/Compilations/Classics")),
+            ],
+        );
+        assert_eq!((out.imported, out.skipped), (1, 1));
+    }
+
+    /// With no folder there is nothing to tell two albums apart by, so the
+    /// key still decides. The one clash that survives the change.
+    #[test]
+    fn without_a_folder_the_key_still_decides() {
+        let mut c = db();
+        let out = run(
+            &mut c,
+            &[
+                album("Orbital", "Snivilisation", None),
+                album("Orbital", "Snivilisation (Expanded)", None),
+            ],
+        );
+        assert_eq!((out.imported, out.skipped), (1, 1));
+    }
+
+    /// A folder of its own is no answer to the catalogue already holding it:
+    /// an existing release's file_path points wherever its own files are.
+    #[test]
+    fn the_catalogue_still_wins_whatever_folder_the_album_has() {
+        let mut c = db();
+        c.execute(
+            "INSERT INTO releases (artist, title, file_path) VALUES ('Cygnus', 'Radical User Interfaces', '/music/flac/cygnus')",
+            [],
+        )
+        .unwrap();
+        let out = run(
+            &mut c,
+            &[album("Cygnus", "Radical User Interfaces (Remastered)", Some("/m/Cygnus/RUI"))],
+        );
+        assert_eq!((out.imported, out.skipped), (0, 1));
+    }
+
+    /// An album turned away on its path must not consume its key on the way
+    /// out, or a later album with a folder of its own would be blamed for it.
+    #[test]
+    fn a_path_clash_does_not_spend_the_key() {
+        let mut c = db();
+        c.execute(
+            "INSERT INTO releases (artist, title, file_path) VALUES ('X', 'Other', '/m/X/Album')",
+            [],
+        )
+        .unwrap();
+        let out = run(
+            &mut c,
+            &[
+                album("X", "Album", Some("/m/X/Album")),
+                album("X", "Album", Some("/m/X/Album - EP")),
+            ],
+        );
+        assert_eq!((out.imported, out.skipped), (1, 1));
+        assert!(paths(&c).contains(&"/m/X/Album - EP".to_string()));
+    }
 }
 
 #[cfg(test)]
