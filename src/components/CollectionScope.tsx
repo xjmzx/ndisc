@@ -417,6 +417,14 @@ export function CollectionScope({
                     <FolderInput size={12} /> File
                   </button>
                 </div>
+                {targets.length === 0 && current && (
+                  <p className="text-muted leading-snug">
+                    Filing goes into a collection you are not in. To put releases
+                    into “{current.name}”, switch to{" "}
+                    <span className="text-fg">All releases</span> above, filter
+                    the list, then come back here.
+                  </p>
+                )}
                 {current && (
                   <button
                     type="button"
