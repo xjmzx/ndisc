@@ -397,7 +397,7 @@ Nothing has imported it here yet: the catalogue is 162 rows with no
 `Apple Music` source label, so it is a clean first test.
 
 **What the export actually holds here (read 2026-11-28):** 4,694 tracks, 25
-videos skipped, **1,325 albums — 524 full, 800 partial**; 4,611 m4a and 25 m4v
+videos skipped, **1,325 albums — 524 full, 801 partial**; 4,611 m4a and 25 m4v
 under `/Volumes/AV/Music_Apple/Music/<Artist>/<Album>/`, with 1,316 albums
 having every track located on disk. Track kinds: 4,560 Purchased AAC, 94 AAC,
 **10 Protected AAC** (old FairPlay — those will not play and cannot be
@@ -419,6 +419,60 @@ record is the folder rather than the export: `track_count` against
 `track_total` after a library rescan is what will show an album completed.
 Re-reading an export to update existing rows would be a separate mode, and is
 not built.
+
+**The 18 the import will skip are not 18 albums ndisc already has — only 2
+are (read 2026-11-29).** `NOTE-for-macos-2026-11-29-collections.md` § 3 step 5
+reads the dry run's "18 skipped" as 18 releases already in the catalogue, to
+be filed by hand. Checked against the live 162-row database and this code, it
+is three different things. The check is a faithful reproduction of
+`import_apple_albums`'s loop rather than the code itself, but it reproduces
+the dry run's figures exactly — 1,325 albums, 1,307 imported, 18 skipped — and
+the loop's order matters, since the `file_path` check runs before the match-key
+one so an album turned away on its path does not consume its key.
+
+- **2 are already in the catalogue.** Cygnus *Radical User Interfaces* (#118,
+  CPU Records) and Marsen Jules *Les fleurs* (#121, Bandcamp — matched through
+  the case fold against *LES FLEURS*). Those two are the whole of step 5.
+- **1 loses its folder to an earlier album in the same export.** Model 500
+  *Classics* against Aphex Twin *Classics*: Apple filed both under
+  `Compilations/Classics`, and the first in wins the path. A different album,
+  lost to a folder name.
+- **15 collide with another album inside the export**, on `match_key` doing
+  exactly what it was built to do. Winner first in (artist, album) order:
+
+| Skipped | Taken instead | Why they collide |
+|---|---|---|
+| 2562 — *Aerial (Album Sampler 2)* | *Aerial* | bracket |
+| B12 — *Time Tourist (Expanded Edition)* | *Time Tourist* | bracket |
+| Carcass — *The Heartwork EP* | *Heartwork* | trailing EP |
+| Grandmaster Flash & The Furious Five — *The Message* | *The Message (Expanded Edition)* | bracket |
+| Jean-Jacques Perrey & Luke Vibert — *Moog Acid* | *Moog Acid - EP* | ` - EP` suffix |
+| Killing Joke — *Change (The Youth Mixes)* | *Change (Spiral Tribe Mixes)* | bracket |
+| Killing Joke — *Killing Joke (Bonus Track Version)* | *Killing Joke* | bracket |
+| Luke Vibert — *Halloween* | *Halloween (Part Two)* | bracket |
+| Modeselektor — *Monkeytown (Deluxe Edition)* | *Monkeytown* | bracket |
+| Source Direct — *A Made Up Sound / The Cult* | *… (2016 Remasters)* | bracket |
+| The Future Sound of London — *Lifeforms* | *Lifeforms - EP* | ` - EP` suffix |
+| The Orb — *Orblivion (Double Disc Version)* | *Orblivion* | bracket |
+| The Orb — *…Ultraworld (Deluxe Edition) [Remastered Digital Version]* | *…Ultraworld (Deluxe Edition)* | bracket |
+| Various Artists — *2oo* | *2Oo* | case only |
+| Various Artists — *Warp20 (Unheard)* | *Warp20 (Recreated) [Bonus Track Version]* | bracket |
+
+**Roughly half of those 15 are different releases, not editions of one
+album** — *Change*'s two mix sets, *Halloween* against *Halloween (Part Two)*,
+*Warp20 (Unheard)* against *(Recreated)*, *Aerial* against its sampler, two
+compilations called *2oo* and *2Oo*, and in three cases an EP beside the album
+of the same name. The match key's own note is right that a false match only
+skips an album and never duplicates or changes one, so nothing is damaged —
+but about eight real releases silently do not arrive, and the operator is not
+told which.
+
+**The summary cannot tell the three reasons apart.** `skipped` is one counter
+for "already in the catalogue", "its folder is taken" and "another album in
+this export got there first", and `errors` stays empty for all of them. A
+reason per skip — or simply a list of what was passed over — would make a
+re-import readable; it is not built, and it is the one thing this import is
+missing now that `file_path` is filled.
 
 **Subscription downloads are out, firmly (2026-11-27).** ndisc is about files
 the user has, not files they have access to. A streaming subscription's
