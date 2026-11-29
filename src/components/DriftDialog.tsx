@@ -41,10 +41,16 @@ export function DriftDialog({
   const [rows, setRows] = useState<ReleaseDrift[]>([]);
   const [busy, setBusy] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
-  // Bulk "write all": progress while it runs, and a two-step confirm because
-  // it rewrites tags in every listed release's files.
-  const [bulk, setBulk] = useState<{ done: number; total: number } | null>(null);
-  const [confirmAll, setConfirmAll] = useState(false);
+  // The two bulks: progress while one runs, and a two-step confirm for each,
+  // because one rewrites tags in every listed release's files and the other
+  // rewrites every listed release's curated fields from them. `kind` keeps the
+  // progress line honest about which is running.
+  const [bulk, setBulk] = useState<{
+    done: number;
+    total: number;
+    kind: "write" | "apply";
+  } | null>(null);
+  const [confirmAll, setConfirmAll] = useState<"write" | "apply" | null>(null);
 
   const load = useCallback(() => {
     setRows(withoutDismissed(drifts));
@@ -93,25 +99,42 @@ export function DriftDialog({
     }
   }
 
-  async function writeAll() {
+  // Take the file's values for one release. The per-release Refresh, so the
+  // same whole-release "trust the file" action as the row's own button.
+  async function applyOne(r: ReleaseDrift): Promise<void> {
+    const res = await refreshRelease(r.id);
+    if (res.status !== "ok" && res.status !== "no_changes") {
+      throw new Error(`${r.artist} — ${r.title}: ${res.status}`);
+    }
+    setRows((rs) => rs.filter((x) => x.id !== r.id));
+  }
+
+  // One loop for both bulks. They differ only in which direction they resolve
+  // the disagreement, and neither stops at the first failure: a release that
+  // cannot be settled is counted, named, and left in the list to look at.
+  async function runAll(kind: "write" | "apply") {
     const todo = rows;
-    setConfirmAll(false);
+    setConfirmAll(null);
     setError(null);
-    setBulk({ done: 0, total: todo.length });
+    setBulk({ done: 0, total: todo.length, kind });
     const failures: string[] = [];
     for (let i = 0; i < todo.length; i++) {
       try {
-        await writeOne(todo[i]);
+        if (kind === "write") await writeOne(todo[i]);
+        else await applyOne(todo[i]);
       } catch (e) {
         failures.push(String(e));
       }
-      setBulk({ done: i + 1, total: todo.length });
+      setBulk({ done: i + 1, total: todo.length, kind });
     }
     setBulk(null);
     onChanged();
+    // The list behind the dialog is only stale if we took the files' values.
+    if (kind === "apply") onApplied();
     if (failures.length > 0) {
+      const verb = kind === "write" ? "not written" : "not applied";
       setError(
-        `${failures.length} not written — ${failures.slice(0, 5).join(" · ")}`,
+        `${failures.length} ${verb} — ${failures.slice(0, 5).join(" · ")}`,
       );
     }
   }
@@ -167,36 +190,56 @@ export function DriftDialog({
             {bulk ? (
               <span className="text-muted inline-flex items-center gap-1.5">
                 <Loader2 size={11} className="animate-spin" />
-                writing {bulk.done} / {bulk.total}
+                {bulk.kind === "write" ? "writing" : "applying"} {bulk.done} /{" "}
+                {bulk.total}
               </span>
             ) : confirmAll ? (
               <>
                 <span className="text-warn">
-                  Rewrite the tags in the files of {rows.length} release
-                  {rows.length === 1 ? "" : "s"}?
+                  {confirmAll === "write"
+                    ? `Rewrite the tags in the files of ${rows.length} release${
+                        rows.length === 1 ? "" : "s"
+                      }?`
+                    : `Replace your values with the files' on ${rows.length} release${
+                        rows.length === 1 ? "" : "s"
+                      }?`}
                 </span>
                 <button
-                  onClick={writeAll}
-                  className="text-ok hover:text-fg"
+                  onClick={() => runAll(confirmAll)}
+                  className={
+                    confirmAll === "write"
+                      ? "text-ok hover:text-fg"
+                      : "text-nostr hover:text-fg"
+                  }
                 >
-                  yes, write all
+                  {confirmAll === "write" ? "yes, write all" : "yes, use files"}
                 </button>
                 <button
-                  onClick={() => setConfirmAll(false)}
+                  onClick={() => setConfirmAll(null)}
                   className="text-muted hover:text-fg"
                 >
                   cancel
                 </button>
               </>
             ) : (
-              <button
-                onClick={() => setConfirmAll(true)}
-                disabled={busy !== null}
-                className="text-ok hover:text-fg inline-flex items-center gap-1 disabled:opacity-50"
-                title="Write your value into the files of every release listed. Published releases stay published."
-              >
-                <PenLine size={11} /> write mine to all files
-              </button>
+              <>
+                <button
+                  onClick={() => setConfirmAll("write")}
+                  disabled={busy !== null}
+                  className="text-ok hover:text-fg inline-flex items-center gap-1 disabled:opacity-50"
+                  title="Write your value into the files of every release listed. Published releases stay published."
+                >
+                  <PenLine size={11} /> write mine to all files
+                </button>
+                <button
+                  onClick={() => setConfirmAll("apply")}
+                  disabled={busy !== null}
+                  className="text-nostr hover:text-fg inline-flex items-center gap-1 disabled:opacity-50"
+                  title="Take the files' values for every release listed — the per-release Refresh, run across all of them, so other disk-derived fields move too and a published release goes stale."
+                >
+                  <RotateCw size={11} /> use the files for all
+                </button>
+              </>
             )}
           </div>
         )}

@@ -23,6 +23,35 @@ wave; an app-only change bumps ndisc alone. See
 
 ## Unreleased
 
+## 0.11.3 — 2026-11-30
+
+### Changed
+- **The Apple import keeps Apple's album name.** It used to strip a trailing
+  `- EP` / `- Single` into `category` and store the shortened title. Every
+  other route into a title — relink, per-release Refresh — takes the file's
+  tag verbatim, so the two disagreed by construction and a library scan
+  reported drift on releases nobody had edited: 441 of them on the macOS
+  catalogue, 405 of which were exactly this suffix. The suffix is still read
+  for `category`, so nothing is lost; it is simply no longer removed from the
+  title. `match_key` splits the suffix off itself, so de-duplication against
+  the catalogue and within an export is unchanged — a new import still
+  recognises an existing `Blen` when Apple calls it `Blen - EP`.
+
+### Fixed
+- **The `- EP` suffix is matched without regard to case.** `- Ep` slipped
+  past a case-sensitive `strip_suffix`, so those albums kept the suffix in the
+  title *and* were filed as `album` — the one outcome the split exists to
+  prevent. Two releases in the macOS catalogue showed it (`De:10.02 - Ep`,
+  `Stonetapes001 - Ep`).
+
+### Added
+- **Drift review can take the files' values for every listed release**, beside
+  the bulk that writes yours into them. The dialog had a bulk one way only, so
+  a catalogue that wanted the files' spelling faced one click per release —
+  441 of them here. Both bulks keep their two-step confirm, and neither stops
+  at the first failure: a release that cannot be settled is counted, named and
+  left in the list.
+
 ## 0.11.2 — 2026-11-29
 
 ### Fixed

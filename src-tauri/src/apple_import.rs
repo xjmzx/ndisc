@@ -85,9 +85,11 @@ fn norm(s: &str) -> String {
 #[derive(Debug, Clone, PartialEq)]
 pub struct AppleAlbum {
     pub artist: String,
+    /// Apple's album name as written, " - EP" / " - Single" included.
     pub title: String,
     /// "single" / "ep" from Apple's title suffix, "compilation" from the
-    /// compilation flag, else "album".
+    /// compilation flag, else "album". The suffix therefore shows up twice:
+    /// here, structured, and in the title as Apple spells it.
     pub category: &'static str,
     pub year: Option<i32>,
     /// "AAC 256" (modal bit rate) or "ALAC".
@@ -152,10 +154,25 @@ fn is_video(d: &Dictionary) -> bool {
         || s(d, "Kind").is_some_and(|k| k.to_lowercase().contains("video"))
 }
 
+/// `str::strip_suffix`, ignoring ASCII case. Apple writes " - EP", but " - Ep"
+/// reaches the library too, and a case-sensitive match left those albums with
+/// the suffix glued to the title AND no category — the one shape this function
+/// exists to prevent.
+fn strip_suffix_ci<'a>(s: &'a str, suffix: &str) -> Option<&'a str> {
+    let at = s.len().checked_sub(suffix.len())?;
+    if !s.is_char_boundary(at) {
+        return None;
+    }
+    s[at..].eq_ignore_ascii_case(suffix).then_some(&s[..at])
+}
+
 /// Apple marks singles and EPs in the album name: "Title - Single", "Title - EP".
+/// Returns the stem and the category. The stem is what the *match key* is built
+/// from, so a suffixed and an unsuffixed spelling of one album still collide; it
+/// is NOT what gets stored (see `build_album`).
 pub fn split_title_suffix(album: &str) -> (String, Option<&'static str>) {
     for (suffix, category) in [(" - Single", "single"), (" - EP", "ep")] {
-        if let Some(stem) = album.strip_suffix(suffix) {
+        if let Some(stem) = strip_suffix_ci(album, suffix) {
             if !stem.trim().is_empty() {
                 return (stem.trim().to_string(), Some(category));
             }
@@ -291,7 +308,14 @@ fn album_dir(tracks: &[Dictionary]) -> Option<String> {
 }
 
 fn build_album(artist: String, album: &str, tracks: &[Dictionary]) -> AppleAlbum {
-    let (title, suffix_category) = split_title_suffix(album);
+    // The title is Apple's album name as written, suffix and all. The suffix is
+    // still read, but only to set `category` — stripping it from the stored
+    // title is what used to put the importer at odds with every other route
+    // into a title (relink and Refresh take the file's tag verbatim), so a scan
+    // reported drift on hundreds of releases that nobody had edited.
+    // `match_key` splits the suffix off itself, so de-duplication is unaffected.
+    let (_, suffix_category) = split_title_suffix(album);
+    let title = album.trim().to_string();
     let compilation = tracks.iter().any(|t| flag(t, "Compilation"));
     let category = suffix_category.unwrap_or(if compilation { "compilation" } else { "album" });
 
@@ -453,6 +477,25 @@ mod tests {
         assert_eq!(split_title_suffix("Kong - Single"), ("Kong".into(), Some("single")));
         assert_eq!(split_title_suffix("Hitecherous"), ("Hitecherous".into(), None));
         assert_eq!(split_title_suffix(" - EP"), (" - EP".into(), None));
+        // Case does not count: "- Ep" used to keep its suffix and get no
+        // category, which is how `De:10.02 - Ep` ended up filed as an album.
+        assert_eq!(split_title_suffix("De:10.02 - Ep"), ("De:10.02".into(), Some("ep")));
+        assert_eq!(split_title_suffix("Kong - single"), ("Kong".into(), Some("single")));
+        // A multi-byte tail must not panic on the boundary check.
+        assert_eq!(split_title_suffix("Miðtún"), ("Miðtún".into(), None));
+    }
+
+    #[test]
+    fn the_stored_title_keeps_apples_suffix_but_the_key_ignores_it() {
+        let tracks = vec![t("A", "Blen - EP", 1, 1, 1, 1)];
+        let lib = group_tracks(tracks.iter());
+        let a = &lib.albums[0];
+        // Stored as Apple writes it, so a later Refresh from the file's tag
+        // agrees instead of reporting drift...
+        assert_eq!((a.title.as_str(), a.category), ("Blen - EP", "ep"));
+        // ...while the key is still the stem, so an existing "Blen" in the
+        // catalogue is recognised and not imported a second time.
+        assert_eq!(match_key(&a.artist, &a.title), match_key("A", "Blen"));
     }
 
     #[test]
@@ -470,7 +513,7 @@ mod tests {
         assert_eq!(lib.tracks, 6);
         assert_eq!(lib.albums.len(), 3);
         let full = &lib.albums[0];
-        assert_eq!((full.title.as_str(), full.category), ("Full", "ep"));
+        assert_eq!((full.title.as_str(), full.category), ("Full - EP", "ep"));
         assert_eq!((full.held, full.track_total, full.full), (2, Some(2), true));
         assert_eq!(full.format, "AAC 256");
         let part = &lib.albums[1];
