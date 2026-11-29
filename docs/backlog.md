@@ -68,6 +68,35 @@ what it shows"); or a note on the import summary, since an import is the
 likeliest reason a collection exists at all. Keep it to one sentence
 wherever it lands — the flow is two steps once seen.
 
+## A busy database fails instantly: no `busy_timeout` (parked, 2026-11-29)
+
+**Why it came up.** The publish strip's lock line was missing on this Mac
+while 1,322 releases sat in a locked collection, and the lookup behind it
+used to turn any failure into "nothing is locked". The line was there again
+after a restart, so nothing in the query was wrong. The best remaining
+explanation is contention: the strip re-reads the locks whenever the list
+changes, which is exactly what a bulk filing does, and a read that lands
+while another connection holds the write lock fails **at once**.
+
+**What is actually missing.** `open()` sets no `busy_timeout` and the
+database is not in WAL mode, so SQLite's default applies: zero wait, instant
+`database is locked`. Every command opens its own connection and runs the
+schema batch on it, so there are plenty of connections to collide. One
+`PRAGMA busy_timeout` in `open()` would make a contended read wait its turn
+instead of failing, and it would cover every command, not just this one.
+
+**Why it is parked (the user, 2026-11-29).** It is only seen around a new
+install while building, and where it shows up in earnest — a relay or Blossom
+check — there is already a *continue anyway* to press. Not worth a change to
+every database connection on one unreproduced incident.
+
+**What to watch for.** 0.11.2 made the symptom self-reporting: the strip now
+says `lock check failed · database is locked · asked about n releases`
+instead of drawing an unlocked library. If that line is ever seen, or any
+other read starts failing during a bulk operation, this is the fix — and the
+hook should retry as well, since a cached zero outlives the contention that
+caused it.
+
 ## Review overlay: docs (R5)
 
 The overlay itself shipped in 0.8.0 (R1–R4: `src/lib/review.tsx`,

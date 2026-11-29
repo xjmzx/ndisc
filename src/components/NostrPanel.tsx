@@ -107,28 +107,68 @@ export function describeFilter(f: FilterContext): string {
   return parts.join(", ");
 }
 
+interface PublishLocksState {
+  count: number;
+  names: string[];
+  /** Why the lookup failed, or null. See the note below on why this exists. */
+  error: string | null;
+}
+
 /** The locked releases among `ids`, and which collections lock them — so the
  *  strip says why some won't publish (collections § 5a) rather than leaving
- *  them stale with no explanation. Re-read whenever the list changes. */
-function usePublishLocks(ids: number[]): { count: number; names: string[] } {
+ *  them stale with no explanation. Re-read whenever the list changes.
+ *
+ *  **A failed lookup is reported, never swallowed.** It used to fall back to
+ *  zero, which draws exactly the same strip as "nothing here is locked" — the
+ *  one wrong thing a safety feature may say. Found on macOS 2026-11-29: 1,322
+ *  releases sat in a locked collection, the line was absent, and nothing on
+ *  screen or in the code could tell a broken call from an empty answer. The
+ *  lock itself is enforced in Rust at both publish paths, so a failure here
+ *  costs explanation, not safety — but the explanation is the whole job of
+ *  this hook. */
+function usePublishLocks(ids: number[]): PublishLocksState {
   const key = ids.join(",");
-  const [locks, setLocks] = useState<{ count: number; names: string[] }>({ count: 0, names: [] });
+  const [locks, setLocks] = useState<PublishLocksState>({ count: 0, names: [], error: null });
   useEffect(() => {
     let alive = true;
+    let settled = false;
     if (ids.length === 0) {
-      setLocks({ count: 0, names: [] });
+      setLocks({ count: 0, names: [], error: null });
       return;
     }
+    // A promise that never settles would leave the strip silent in exactly the
+    // way the error branch exists to prevent, so an unanswered call is a
+    // failure too.
+    const waited = setTimeout(() => {
+      if (!alive || settled) return;
+      setLocks({
+        count: 0,
+        names: [],
+        error: `no answer in 10s · asked about ${ids.length.toLocaleString()} releases`,
+      });
+    }, 10_000);
     listPublishLocks(ids)
       .then((ls) => {
+        settled = true;
         if (!alive) return;
         const names: string[] = [];
         for (const l of ls) for (const n of l.collections) if (!names.includes(n)) names.push(n);
-        setLocks({ count: ls.length, names });
+        setLocks({ count: ls.length, names, error: null });
       })
-      .catch(() => alive && setLocks({ count: 0, names: [] }));
+      .catch((e) => {
+        settled = true;
+        if (!alive) return;
+        // The id count goes in the message: the likeliest suspects are
+        // size-related, and the next person needs to know what was asked for.
+        setLocks({
+          count: 0,
+          names: [],
+          error: `${String(e)} · asked about ${ids.length.toLocaleString()} releases`,
+        });
+      });
     return () => {
       alive = false;
+      clearTimeout(waited);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key]);
@@ -588,8 +628,17 @@ function PublishLibraryBlock({
   const disabled = relayCount === 0 || filterContext.count === 0;
   const locks = usePublishLocks(filterContext.visibleIds);
   const lockedBy = locks.names.join(", ");
-  const lockNote =
-    locks.count > 0 ? (
+  const lockNote = locks.error ? (
+    // Not a quiet fallback: say the check failed and show why, so a missing
+    // lock line can never be mistaken for an unlocked library.
+    <div
+      className="mt-1 flex items-start justify-center gap-1 text-[10px] text-alert"
+      title="The strip could not read which releases a locked collection holds. Publishing still refuses locked releases — the lock is enforced in Rust — but this panel cannot say how many before you press."
+    >
+      <Lock size={10} className="shrink-0 mt-[2px]" />
+      <span className="break-words">lock check failed · {locks.error}</span>
+    </div>
+  ) : locks.count > 0 ? (
       <div
         className="mt-1 flex items-center justify-center gap-1 text-[10px] text-warn"
         title="A locked collection blocks new publishes of its releases. It never retracts anything already published, so an edited release stays stale until the collection is unlocked."
@@ -679,6 +728,11 @@ function PublishLibraryBlock({
             <span className="text-warn font-normal">
               {" "}· {locks.count.toLocaleString()} locked, skipped
             </span>
+          )}
+          {/* The count above is the whole filter when the lock lookup failed,
+              so say so rather than let it read as "none are locked". */}
+          {action === "publish" && locks.error && (
+            <span className="text-alert font-normal"> · lock state unknown</span>
           )}
         </span>
         <button

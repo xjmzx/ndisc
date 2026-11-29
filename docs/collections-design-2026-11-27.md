@@ -631,3 +631,36 @@ As § 3 and § 5a describe, with these specifics and departures:
     labels as orphans and invite deleting them. Needs its own pass.
 - **Known gap.** The undo toast for a deleted release restores the row without
   its memberships.
+
+### The lock line, seen at last (macOS, 2026-11-29)
+
+Linux built the lock but could not watch it work: its test session had no
+signing key, so the strip showed identity setup instead. This Mac has a key
+and 1,322 locked releases, and the line is confirmed on screen:
+
+> **all 1,322 won't publish · publishing locked by Apple Music**
+
+It took a detour to get there, and the detour is the part worth keeping. The
+line was **absent** on the first look, with the Apple Music (partial) source
+filter on — 800 releases, every one of them in the locked collection. Nothing
+in the query was at fault: the SQL returns its rows by hand, the command is
+registered and present in the installed binary, and the ids reach the hook.
+It was there again after a restart.
+
+What that exposed is a flaw of a different kind. `usePublishLocks` turned any
+failure into `{ count: 0 }`, and zero draws **exactly the same strip as an
+unlocked library** — the one wrong thing a safety feature may say. One failed
+call was enough, because the hook caches per id set and never retries.
+
+**Fixed in 0.11.2**: a failed or unanswered lookup now reads
+`lock check failed · …` in the strip and `· lock state unknown` on the
+publish confirm. The lock itself never depended on any of this — it is
+enforced in Rust at both publish paths, and the `locked` tile in the run
+summary comes from the Rust summary — so what failed was the explanation,
+never the refusal.
+
+The likeliest cause of the one failure is contention during the filing of
+1,322 rows: `open()` sets no `busy_timeout` and the database is not in WAL,
+so a read that lands under a write lock fails instantly. Parked rather than
+fixed, at the user's call — see `docs/backlog.md`, *A busy database fails
+instantly*. If the new error line is ever seen, that is the fix.

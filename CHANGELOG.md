@@ -23,6 +23,20 @@ wave; an app-only change bumps ndisc alone. See
 
 ## Unreleased
 
+## 0.11.2 — 2026-11-29
+
+### Fixed
+- **The publish strip says when it cannot read the locks, instead of drawing
+  the same strip as an unlocked library.** The "n won't publish · publishing
+  locked by …" line is built from a lookup whose failure used to fall back to
+  zero — and zero is indistinguishable from "nothing here is locked", which is
+  the one wrong thing a safety feature may say. Found on this Mac with 1,322
+  releases in a locked collection and no line on screen. A failed or
+  unanswered lookup now reads `lock check failed · …` in the strip and
+  `· lock state unknown` on the publish confirm. The lock itself is unchanged:
+  it is enforced in Rust at both publish paths, so what failed here was the
+  explanation, never the refusal.
+
 ## 0.11.1 — 2026-11-29
 
 ### Fixed
