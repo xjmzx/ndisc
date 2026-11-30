@@ -23,6 +23,24 @@ wave; an app-only change bumps ndisc alone. See
 
 ## Unreleased
 
+## 0.11.4 — 2026-11-30
+
+### Added
+- **Reveal the cover file when it is not in the release folder.** The folder
+  button opens a release's own directory, which was always where its cover
+  lived. That stops being true for a library we do not own: on the macOS
+  catalogue 1,315 of 1,483 releases have their audio inside Music.app's
+  managed media folder on a removable disk, so their covers now sit in a tree
+  of their own and the folder button lands nowhere near them. A second button
+  beside it reveals `cover_art_path` itself, shown only when the cover is
+  outside the release folder — 982 rows there, and none of the 160 whose cover
+  sits beside its own audio. The containment test compares against the folder
+  path plus a separator, so a sibling whose name merely starts the same way
+  (`…/Quique` against `…/Quique (Redux Edition)`) is not read as a parent.
+  Making the cover root the app's own setting, rather than a convention kept
+  in machine notes, is in [`docs/backlog.md`](docs/backlog.md) § "Covers when
+  the library is not ours to write to".
+
 ## 0.11.3 — 2026-11-30
 
 ### Changed
