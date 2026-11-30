@@ -23,6 +23,21 @@ wave; an app-only change bumps ndisc alone. See
 
 ## Unreleased
 
+## 0.11.7 — 2026-11-30
+
+### Fixed
+- **A row's thumbnail falls back to the local cover file when the published
+  one will not load.** `coverImageSrc` returns the web URL whenever there is
+  one, so a list of a thousand rows puts a thousand requests to the Blossom
+  server in flight at once. A dropped request latched the dashed placeholder
+  for the rest of the session, and the row read as "no cover" although the
+  file was on disk and the URL served perfectly when asked again — which is
+  why the same release could show art in the grid and none in the list. The
+  thumbnail now tries the chosen source, then the local file, then the
+  placeholder, remounting the image between attempts so the retry really
+  fetches. Nothing about which cover is canonical changes: the published URL
+  is still what is tried first and still what readers see.
+
 ## 0.11.6 — 2026-11-30
 
 ### Changed

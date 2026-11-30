@@ -3008,7 +3008,12 @@ export function ReleaseList({
                 )}
               >
               <div className="flex items-center gap-2">
-                <CoverThumb src={thumb} />
+                <CoverThumb
+                  src={thumb}
+                  fallback={
+                    r.coverArtPath ? convertFileSrc(r.coverArtPath) : null
+                  }
+                />
                 <div className="min-w-0 flex-1">
                   <div
                     className={cn(
@@ -3627,15 +3632,31 @@ function PublishStateFilter({
   );
 }
 
-// Release-row thumbnail. Falls back to a dashed placeholder when there is
-// no cover, or when a set cover URL/path fails to load.
-function CoverThumb({ src }: { src: string | null }) {
-  const [failed, setFailed] = useState(false);
+// Release-row thumbnail. Tries the cover as `coverImageSrc` chose it — the
+// published URL whenever there is one — then the local file, then a dashed
+// placeholder.
+//
+// The local fallback is not belt and braces. A list of a thousand rows puts
+// a thousand requests to the Blossom server in flight at once, and a dropped
+// one used to latch the placeholder for the rest of the session: the row read
+// as "no cover" although the file was on disk and the URL served perfectly
+// when asked again. Fetching is the thing that fails here, not the data.
+function CoverThumb({
+  src,
+  fallback,
+}: {
+  src: string | null;
+  fallback?: string | null;
+}) {
+  // 0: the chosen src · 1: the local file · 2: give up.
+  const [stage, setStage] = useState<0 | 1 | 2>(0);
   useEffect(() => {
-    setFailed(false);
-  }, [src]);
+    setStage(0);
+  }, [src, fallback]);
 
-  const showImage = src != null && !failed;
+  const current =
+    stage === 0 ? src : stage === 1 ? fallback ?? null : null;
+  const showImage = current != null;
 
   return (
     <div
@@ -3649,11 +3670,19 @@ function CoverThumb({ src }: { src: string | null }) {
     >
       {showImage ? (
         <img
-          src={src ?? undefined}
+          // Keyed by the attempt so a retry really remounts the element:
+          // re-pointing `src` on the same <img> after an error does not
+          // reliably fetch again.
+          key={stage}
+          src={current}
           alt=""
           className="w-full h-full object-cover"
           loading="lazy"
-          onError={() => setFailed(true)}
+          onError={() =>
+            setStage((st) =>
+              st === 0 && fallback && fallback !== src ? 1 : 2,
+            )
+          }
         />
       ) : (
         <Disc3 size={14} className="text-mauve/50" />
