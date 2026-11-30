@@ -97,6 +97,59 @@ other read starts failing during a bulk operation, this is the fix — and the
 hook should retry as well, since a cached zero outlives the contention that
 caused it.
 
+## Covers when the library is not ours to write to (2026-11-30)
+
+**Why.** ndisc assumes a release's cover belongs in the release folder:
+`find_cover_deep` looks there, *Extract embedded artwork* and *Match local
+covers* write there, and `save_published_covers_to_disk` writes `cover.*`
+there. That is right when the audio tree is the user's own. It is wrong when
+the library is **managed by another application** or sits on **removable
+media** — then ndisc is writing its data into someone else's folder, and a
+cover stored only there disappears when the volume is unmounted.
+
+**This is not hypothetical.** On the macOS box 1,315 of 1,483 releases have
+their audio under `/Volumes/AV/Music_Apple`, which is Music.app's own managed
+media folder (its `media-folder-url`) on a removable disk. On 2026-11-30 all
+982 covers for that library were moved out to a parallel tree,
+`~/Music/ndisc-covers/<Artist>/<Release>/cover.jpg`, with `cover_art_path`
+pointing at it. It works — refresh and scan do
+`find_cover_deep(&dir).or_else(|| release.cover_art_path.clone())`, so an
+out-of-tree path survives as long as the release folder holds no image — but
+the convention lives in a machine-local note and in one-off scripts, and
+nothing in the app knows about it. The four writers above would each re-point
+a row back onto the disk.
+
+**What.** Make the cover root ndisc's own setting rather than a convention:
+
+- **Detect it at import and at first-run setup**, which is where the user is
+  already answering questions about the library. Signals, in rough order of
+  confidence: the library root is on a removable or network volume; it is (or
+  is under) a known managed location — macOS `~/Music/Music/Media.localized`
+  or whatever `com.apple.Music`'s `media-folder-url` names, iTunes' old
+  layout, the equivalents on Windows; the root is not writable. Any of these
+  → offer a cover directory instead of writing beside the audio, with a
+  sensible default beside the library root but never inside it.
+- **Store it** (app config, next to `libraryRoot`), default empty meaning
+  today's behaviour, and have the four writers resolve a destination through
+  one function rather than each joining onto `file_path`.
+- **Offer the move** for an existing install whose covers are already in the
+  release folders — the macOS box needed a 774-row pass, which is exactly the
+  job the app could do itself.
+
+**Still open.**
+
+- **A rename orphans a cover** in any tree keyed by artist and title; the
+  release folder does not have this problem, because there the folder *is* the
+  identity. Either key the tree by release id (robust, unreadable) or have
+  ndisc move the cover when it renames a release. Not settled.
+- Whether the setting is per library root (it should probably be, since one
+  install can open several databases) or global.
+- What `save_published_covers_to_disk` does when the cover root is set — it
+  also keeps a `cover-attic` under the app's data folder, which is a second
+  precedent for covers living outside the release folder.
+- Nothing here changes publishing: the event carries `cover_art_url`, so
+  moving a local file is not a reason to mark a release stale.
+
 ## Review overlay: docs (R5)
 
 The overlay itself shipped in 0.8.0 (R1–R4: `src/lib/review.tsx`,
