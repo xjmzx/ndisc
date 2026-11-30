@@ -5,6 +5,7 @@ import {
   CornerLeftUp,
   Copy,
   ExternalLink,
+  FileImage,
   FolderOpen,
   FolderPlus,
   ImageDown,
@@ -299,6 +300,15 @@ export function ReleaseDetail({
   }
 
   const coverSrc = coverImageSrc(release);
+  // Is the local cover file inside the release's own folder? When it is, the
+  // folder button already reveals it and a second button would be noise.
+  // Compared with a trailing separator so a sibling folder whose name merely
+  // starts the same way ("…/Quique" vs "…/Quique (Redux Edition)") is not
+  // mistaken for a parent.
+  const coverIsInReleaseFolder = Boolean(
+    release.filePath &&
+      release.coverArtPath?.startsWith(release.filePath.replace(/\/+$/, "") + "/"),
+  );
 
   // Deleting has two genuinely different intents — "I catalogued this wrong"
   // (keep the music) vs "I don't want this music" — so it opens a dialog with
@@ -1153,6 +1163,20 @@ export function ReleaseDetail({
               aria-label="Open in file manager"
             >
               <FolderOpen size={14} />
+            </button>
+          )}
+          {/* The cover is not always inside the release folder: a library we do
+              not own, or one on removable media, keeps its covers in a tree of
+              their own (ndisc covers, machine notes). Only offer this when the
+              folder button above would not already land on it. */}
+          {release.coverArtPath && !coverIsInReleaseFolder && (
+            <button
+              onClick={() => revealItemInDir(release.coverArtPath!)}
+              className={ACTION_ICON_BUTTON_CLS}
+              title="Show this release's cover file in the file manager"
+              aria-label="Open the cover in the file manager"
+            >
+              <FileImage size={14} />
             </button>
           )}
           {release.filePath && release.coverArtUrl && (
