@@ -950,6 +950,10 @@ export function ReleaseDetail({
                 : undefined
             }
             uploading={uploadingCover}
+            onDownload={
+              release.filePath && release.coverArtUrl ? onSyncCover : undefined
+            }
+            downloading={syncingCover}
           />
         </div>
       </div>
@@ -1231,21 +1235,6 @@ export function ReleaseDetail({
               aria-label="Open the cover in the file manager"
             >
               <FileImage size={14} />
-            </button>
-          )}
-          {release.filePath && release.coverArtUrl && (
-            <button
-              onClick={onSyncCover}
-              disabled={syncingCover}
-              className={ACTION_ICON_BUTTON_CLS}
-              title={
-                syncingCover
-                  ? "downloading…"
-                  : "Download the published cover URL and save it as cover.jpg in the release folder"
-              }
-              aria-label="Sync cover to disk"
-            >
-              <ImageDown size={14} />
             </button>
           )}
           <code
@@ -2032,6 +2021,13 @@ interface CoverUrlFieldProps {
   // send it to; absent, the button is not drawn.
   onUpload?: () => void;
   uploading?: boolean;
+  // The other direction: fetch the published cover and write it into the
+  // release folder. Both arrows live here, beside the URL they act on, rather
+  // than in the row of release actions — there the download sat between two
+  // other image buttons and was easy to hit by accident, and it writes a file
+  // the moment it is pressed.
+  onDownload?: () => void;
+  downloading?: boolean;
 }
 
 function CoverUrlField({
@@ -2040,6 +2036,8 @@ function CoverUrlField({
   highlight,
   onUpload,
   uploading = false,
+  onDownload,
+  downloading = false,
 }: CoverUrlFieldProps) {
   const [draft, setDraft] = useState(value);
   const [saving, setSaving] = useState(false);
@@ -2109,6 +2107,20 @@ function CoverUrlField({
           title="Upload the local cover file to Blossom and use it as the cover URL"
         >
           <ImageUp size={11} />
+        </button>
+      )}
+      {onDownload && (
+        <button
+          onClick={onDownload}
+          disabled={saving || downloading}
+          className={
+            "p-1 rounded hover:bg-surface text-muted hover:text-nostr " +
+            "disabled:opacity-50 " +
+            (downloading ? "animate-pulse" : "")
+          }
+          title="Download this cover URL and save it into the release folder"
+        >
+          <ImageDown size={11} />
         </button>
       )}
       {value && (

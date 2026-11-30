@@ -23,6 +23,20 @@ wave; an app-only change bumps ndisc alone. See
 
 ## Unreleased
 
+## 0.11.6 — 2026-11-30
+
+### Changed
+- **The cover download moved next to the cover URL, beside the upload.** It
+  had been sitting in the release action row between *Open the cover in the
+  file manager* and *Choose a cover image* — three image buttons in a row, two
+  of them added the same day. Hitting the wrong one is easy, and this is the
+  one that acts immediately: it fetches the published cover and writes it into
+  the release folder, which on an externally managed library means writing
+  into another application's folder and silently re-pointing the release away
+  from its cover directory. It now sits with the upload button on the cover-URL
+  line, where up and down arrows read as the two directions of one thing and
+  the pair is next to the URL both act on.
+
 ## 0.11.5 — 2026-11-30
 
 ### Added
