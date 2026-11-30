@@ -5443,6 +5443,55 @@ fn inspect_release_path(
     Ok(notes)
 }
 
+/// Point a release at a cover image anywhere on disk.
+///
+/// Every other way `cover_art_path` gets set derives it from the release's own
+/// folder: *Match local covers* and *Extract embedded artwork* both write
+/// there, a refresh reads `find_cover_deep` over it, and the published-cover
+/// download lands in it. That is right while the audio tree is ours to write
+/// to. It is wrong when the library belongs to another application or sits on
+/// removable media and its covers are kept in a directory of their own —
+/// ndisc can *read* such a path happily, but until now had no way to create
+/// one, so a cover placed there by hand was invisible.
+///
+/// Nothing is copied or moved: the file stays where it is and the release
+/// points at it. The release is NOT marked stale, because the published event
+/// carries `cover_art_url` — a local path is invisible to a relay.
+#[tauri::command]
+fn set_cover_art_path(
+    app: tauri::AppHandle,
+    release_id: i64,
+    path: String,
+) -> Result<String, String> {
+    let trimmed = path.trim().to_owned();
+    if trimmed.is_empty() {
+        return Err("empty path".into());
+    }
+    let file = Path::new(&trimmed);
+    if !file.is_file() {
+        return Err(format!("not a file: {trimmed}"));
+    }
+    if !is_image_ext(file) {
+        return Err(format!(
+            "not a cover image: {trimmed} (expected one of {})",
+            COVER_IMAGE_EXTS.join(", ")
+        ));
+    }
+    let conn = open(&app)?;
+    let changed = conn
+        .execute(
+            "UPDATE releases
+             SET cover_art_path = ?1, updated_at = strftime('%s','now')
+             WHERE id = ?2",
+            params![trimmed, release_id],
+        )
+        .map_err(|e| e.to_string())?;
+    if changed == 0 {
+        return Err(format!("no release with id {release_id}"));
+    }
+    Ok(trimmed)
+}
+
 #[tauri::command]
 fn update_release_path(
     app: tauri::AppHandle,
@@ -16162,6 +16211,7 @@ pub fn run() {
             clear_release_notes,
             publish_blossom_servers,
             update_release_path,
+            set_cover_art_path,
             assign_release_folders,
             inspect_release_path,
             clear_release_path,

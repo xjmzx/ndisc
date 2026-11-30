@@ -808,6 +808,15 @@ export async function updateReleasePath(
   return invoke<RefreshResult>("update_release_path", { releaseId, newPath });
 }
 
+/** Point a release at a cover image anywhere on disk — the only route that
+ *  does not derive the path from the release folder. Copies nothing. */
+export async function setCoverArtPath(
+  releaseId: number,
+  path: string,
+): Promise<string> {
+  return invoke<string>("set_cover_art_path", { releaseId, path });
+}
+
 export async function clearReleasePath(releaseId: number): Promise<void> {
   return invoke<void>("clear_release_path", { releaseId });
 }

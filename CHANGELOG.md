@@ -23,6 +23,23 @@ wave; an app-only change bumps ndisc alone. See
 
 ## Unreleased
 
+## 0.11.5 — 2026-11-30
+
+### Added
+- **Choose a cover image for a release.** Every other route to
+  `cover_art_path` derives it from the release's own folder — *Match local
+  covers* and *Extract embedded artwork* write there, a refresh reads
+  `find_cover_deep` over it, the published-cover download lands in it. That
+  holds while the audio tree is ours to write to, and fails when the library
+  belongs to another application or sits on removable media and its covers are
+  kept in a directory of their own: ndisc could *read* such a path but had no
+  way to create one, so a cover placed there by hand stayed invisible. A new
+  button in the release pane opens a file dialog and points the release at
+  whatever you pick. It copies and moves nothing, and does not mark the
+  release stale — the published event carries `cover_art_url`, so a local path
+  is invisible to a relay. The backend command validates that the file exists
+  and has a cover-image extension before writing.
+
 ## 0.11.4 — 2026-11-30
 
 ### Added

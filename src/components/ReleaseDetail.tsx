@@ -8,6 +8,7 @@ import {
   FileImage,
   FolderOpen,
   FolderPlus,
+  ImagePlus,
   ImageDown,
   ImageUp,
   StickyNote,
@@ -70,6 +71,7 @@ import {
   setReleaseType,
   syncCoverToDisk,
   uploadCoverToBlossom,
+  setCoverArtPath,
   unpublishRelease,
   updateReleasePath,
   inspectReleasePath,
@@ -184,6 +186,7 @@ export function ReleaseDetail({
   const [syncingCover, setSyncingCover] = useState(false);
   const [enriching, setEnriching] = useState(false);
   const [linkingPath, setLinkingPath] = useState(false);
+  const [pickingCover, setPickingCover] = useState(false);
   const [mergeOpen, setMergeOpen] = useState(false);
   const [latestOp, setLatestOp] = useState<LatestOp | null>(null);
   const [deleteOpen, setDeleteOpen] = useState(false);
@@ -465,6 +468,40 @@ export function ReleaseDetail({
   // the files for (a Bandcamp download, a ripped CD) starts counting present
   // vs. total. The backend recomputes track_count from the folder, so we re-read
   // the fresh row rather than trusting the stale client copy.
+  // The one way to give a release a cover that is not inside its own folder.
+  // Everything else — Match local covers, Extract embedded artwork, a refresh,
+  // the published-cover download — joins onto file_path, which is no use when
+  // the covers live in a directory of their own.
+  async function onPickCover() {
+    if (!release.id || pickingCover) return;
+    let picked: string | null;
+    try {
+      const result = await openDialog({
+        multiple: false,
+        title: `Cover image for ${release.artist} — ${release.title}`,
+        filters: [
+          { name: "Image", extensions: ["jpg", "jpeg", "png", "webp", "gif", "bmp"] },
+        ],
+      });
+      picked = typeof result === "string" ? result : null;
+    } catch (e) {
+      setLatestOp({ kind: "error", text: String(e) });
+      return;
+    }
+    if (!picked) return;
+    setPickingCover(true);
+    try {
+      await setCoverArtPath(release.id, picked);
+      const fresh = await getRelease(release.id);
+      onChanged(fresh ?? { ...release, coverArtPath: picked });
+      setLatestOp({ kind: "info", text: "cover set" });
+    } catch (e) {
+      setLatestOp({ kind: "error", text: String(e) });
+    } finally {
+      setPickingCover(false);
+    }
+  }
+
   async function onPickPath() {
     if (!release.id || linkingPath) return;
     let picked: string | null;
@@ -1163,6 +1200,23 @@ export function ReleaseDetail({
               aria-label="Open in file manager"
             >
               <FolderOpen size={14} />
+            </button>
+          )}
+          {release.id && (
+            <button
+              onClick={onPickCover}
+              disabled={pickingCover}
+              className={ACTION_ICON_BUTTON_CLS}
+              title={
+                pickingCover
+                  ? "choosing…"
+                  : release.coverArtPath
+                    ? "Choose a different cover image for this release"
+                    : "Choose a cover image for this release"
+              }
+              aria-label="Choose a cover image"
+            >
+              <ImagePlus size={14} />
             </button>
           )}
           {/* The cover is not always inside the release folder: a library we do
