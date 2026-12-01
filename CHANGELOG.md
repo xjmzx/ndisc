@@ -23,6 +23,52 @@ wave; an app-only change bumps ndisc alone. See
 
 ## Unreleased
 
+## 0.12.0 — 2026-12-01
+
+### Added
+- **Any source can be partial.** End a source's name with `(partial)`, as in
+  `Bandcamp (partial)`, when it only gave you part of a release. It keeps that
+  source's colour and *gives downloads* setting, and its dot fades from left
+  to right in the list, source field, source filter, and Table. Stats draws
+  its bar paler. Missing tracks don't make a source partial. Any separate
+  settings saved for a `(partial)` name are no longer used.
+- **A `physical` label in the list**, after the format, on every release you
+  have physically.
+
+### Changed
+- **The card's medium row shows which copies you have**, digital and
+  physical, and replaces the *+physical* / *+digital* tick box. The main
+  medium, which is what's published, is fixed. Click the other to turn it on
+  or off. That choice is local, as before, and never marks a release stale.
+- **A Discogs link no longer means you own the record.** Most digital
+  purchases have one, so it marked most digital releases as physical. A
+  digital release now counts as physical by default only if its source is
+  Record Store. Choices you've already made are kept.
+- **The physical filter finds everything you have physically**, including
+  digital releases you also have physically. It used to go by the main medium
+  alone. **Bulk publish, bulk unpublish, and filing into a collection act on
+  what the list shows, so with this filter on they now include those releases
+  too.** The digital filter still goes by the main medium.
+- **The publish and source dots are flat and the same size.** Physical
+  releases no longer have a spindle hole. The source dot's tooltip says which
+  copies you have.
+- **Record Store, Unknown, and no source share one grey**, so the first two
+  no longer take a colour of their own. Stats uses the same grey for any
+  source without a colour.
+- **The collections menu is clearer.** Filing appears only when there's a
+  collection to file into. It says how many releases *File* will add, and
+  its tooltip warns you if the collection is locked. *Remove* also gives the
+  number, and the box for naming a new collection looks like one.
+
+### Fixed
+- **An empty folder no longer counts as a digital copy.** If a physical
+  release's folder was checked and has no tracks or videos, the release is
+  physical only, even if its source gives downloads. Your own choice for that
+  release still wins. A folder that hasn't been counted yet still counts.
+
+### Notes
+- Nothing published changes: the contracts and the database are the same.
+
 ## 0.11.7 — 2026-11-30
 
 ### Fixed
