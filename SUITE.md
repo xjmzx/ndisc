@@ -895,26 +895,32 @@ each app declaring its own stack.
 - **Dot colour model (mono-first, reference impl = `ndisc` 2026-07-21).** Dots
   are monochrome by default; **colour is reserved for a named acquisition
   source**. The model, for other apps to follow:
-  - **Neutral dots** — tracks, disc badges, and the pairing ring of an
-    unknown/generic source — use **`--c-medium`**: *grey in the mono theme,
-    green in the colour themes*. (`--c-medium` was the "leaf-green medium mark";
-    it is now the general neutral-dot token.)
-  - A neutral release's **inner medium dot is white (`--c-fg`)** — a notch
-    brighter than its **`--c-medium` ring**. "Inner bright / ring a shade
-    darker" is the template.
-  - A **named source colours its inner dot with a theme-independent hex**
-    (`lib/source.ts` seed or a user-assigned colour), and its **ring is that hex
-    at 0.5 alpha** — darker by association. The hex shows in every theme, mono
-    included.
+  - **Neutral count marks** — track dots and disc badges — use
+    **`--c-medium`**: *grey in the mono theme, green in the colour themes*.
+    (`--c-medium` was the "leaf-green medium mark"; it is now the general
+    token for neutral counts.)
+  - **Source dots are flat, with no ring, outline, or centre mark**
+    (`ndisc`, 2026-12-01). In a list row, the source dot is the same size as
+    the publish dot.
+  - A **named source colours its dot with a theme-independent hex**
+    (`lib/source.ts` seed or a user-assigned colour), which shows in every
+    theme, mono included. Any other source, and no source at all, is
+    **`--c-muted`** grey.
+  - **Partial** — a source name ending in `(partial)` keeps that source's
+    colour, and its dot **fades left to right** (`FADE` in `ndisc`'s
+    `SourceDot.tsx`).
+  - **Physical is text, not part of the dot** — a small `physical` label
+    after the format. Marks in the dot's centre were tried and dropped as
+    distracting and unclear.
   - **`--c-ok` (green) is never greyed in mono** — it means lossless/ok, which
     is information, not decoration.
   - Generic bucket names (`Record Store`, `Unknown`) are forced neutral in
-    `releaseSourceColor` via `NEUTRAL_SOURCE_NAMES`, so they read as the default
-    dot, not a branded source — `Record Store` is the physical default, `Unknown`
-    the digital / unavailable-source default.
+    `sourceColor` and `releaseSourceColor` via `NEUTRAL_SOURCE_NAMES`, so they
+    match the grey of no source at all. `Record Store` is in effect the
+    default; `Unknown` is an unnamed digital source.
 - **Source-platform indicators** — `lib/source.ts` seeds a small curated roster
-  (~10 max, not one hue per label; shape already carries physical-vs-digital, so
-  colour identifies the *store*). Digital stores: bandcamp `#1da0c3` / boomkat
+  (~10 max, not one hue per label; colour identifies the *store*, never
+  physical-vs-digital). Digital stores: bandcamp `#1da0c3` / boomkat
   `#e0913a` / bleep `#e05a9c` / warp `#8b6be8` / planet-mu `#a8c94a`. Physical
   marketplace: discogs `#5e5c64` (near-neutral, manual-only — no domain
   inference). Plus user-assigned sources. Kept byte-identical in

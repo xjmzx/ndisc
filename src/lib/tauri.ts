@@ -27,8 +27,9 @@ export interface Release {
   // Null when uncategorised; the per-name colour lives in localStorage
   // ("ndisc.sources"). See sourceColor / releaseSourceColor in lib/source.ts.
   sourceLabel?: string | null;
-  // Per-release pairing override: null/undefined = auto (source/Discogs
-  // inference), true = forced paired (physical + digital), false = forced solo.
+  // Per-release pairing override: null/undefined = auto (the default from its
+  // source and files), true = forced paired (physical + digital), false =
+  // forced solo.
   pairedOverride?: boolean | null;
   // v2: five ordered genre slots, primary first (cap raised 3 → 5 in the
   // 2026-11 round). Each slot is one of the 41 active slugs (see

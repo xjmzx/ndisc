@@ -35,7 +35,7 @@ export const SOURCE_PLATFORMS: SourcePlatform[] = [
   { key: "applemusic", label: "Apple Music", domain: "music.apple.com", color: "#fa2d48" },
   { key: "spotify", label: "Spotify", domain: "open.spotify.com", color: "#1db954" },
   // Physical marketplace. A Discogs *catalogue* link (www.discogs.com) is a
-  // pairing signal (discogsId), not an acquisition source, so it never tints.
+  // release link (discogsId), not an acquisition source, so it never tints.
   // Only Discogs' own shop (newreleases.discogs.com — a purchase) matches by
   // domain; otherwise the grey applies when "Discogs" is the chosen sourceLabel.
   { key: "discogs", label: "Discogs", domain: "newreleases.discogs.com", color: "#5e5c64" },
@@ -125,8 +125,8 @@ export interface SourceMeta {
 const DIGITAL_SEED_KEYS = new Set(["bandcamp", "boomkat", "bleep", "warp", "planetmu", "cpu"]);
 
 // Platforms whose acquisition is a physical copy (a marketplace/record order).
-// Seeds the `physical` default; drives the reverse pairing (a digital row with
-// a physical half).
+// Seeds the `physical` flag. It doesn't decide pairing: see
+// PHYSICAL_ONLY_SOURCES.
 const PHYSICAL_SEED_KEYS = new Set(["discogs", "cpu"]);
 
 // Seed metadata, derived from the recognised platforms so colour is defined in
@@ -162,9 +162,23 @@ function userSourceMeta(): Record<string, SourceMeta> {
   }
 }
 
+// A source name ending in "(partial)" means that source only gave part of the
+// release. It is the same source, so it shares the source's colour and flags;
+// the dot's shape says "partial". Works for any name.
+const PARTIAL_SUFFIX = /\s*\(partial\)\s*$/i;
+
+export function sourceIsPartial(name: string | null | undefined): boolean {
+  return PARTIAL_SUFFIX.test(name ?? "");
+}
+
+// The key a source's metadata and name-based rules are looked up by.
+function sourceKey(name: string | null | undefined): string {
+  return (name ?? "").replace(PARTIAL_SUFFIX, "").trim().toLowerCase();
+}
+
 // Merged metadata for a source name (user over seed), or null when unknown.
 function sourceMeta(name: string | null | undefined): SourceMeta | null {
-  const key = (name ?? "").trim().toLowerCase();
+  const key = sourceKey(name);
   if (!key) return null;
   const user = userSourceMeta()[key];
   const seed = SEED_META[key];
@@ -178,7 +192,7 @@ export function setSourceMeta(
   name: string | null | undefined,
   patch: Partial<SourceMeta>,
 ): void {
-  const key = (name ?? "").trim().toLowerCase();
+  const key = sourceKey(name);
   if (!key) return;
   const map = userSourceMeta();
   map[key] = { ...map[key], ...patch };
@@ -192,14 +206,26 @@ export function setSourceMeta(
   }
 }
 
+// Generic source names that stay grey, the same grey as no source at all:
+//   • "record store" — any physical shop, and in effect the default: with no
+//     stated source, that is where a release most likely came from;
+//   • "unknown" — an unnamed / unavailable digital source.
+// Forced here, so a stale assigned colour can't show in any view.
+const NEUTRAL_SOURCE_NAMES = new Set(["record store", "unknown"]);
+
+export function sourceIsNeutral(name: string | null | undefined): boolean {
+  return NEUTRAL_SOURCE_NAMES.has(sourceKey(name));
+}
+
 // The colour assigned to an acquisition-source name (case-insensitive), or null
-// when unknown. User overrides win over the seed defaults.
+// when unknown or neutral. User overrides win over the seed defaults.
 export function sourceColor(name: string | null | undefined): string | null {
+  if (sourceIsNeutral(name)) return null;
   return sourceMeta(name)?.color ?? null;
 }
 
 // Whether a source name grants a physical copy (a record shop, a Discogs
-// marketplace order). Drives the reverse pairing (see hasPhysicalCounterpart).
+// marketplace order). Doesn't decide pairing (see hasPhysicalCounterpart).
 export function sourceIsPhysical(name: string | null | undefined): boolean {
   return !!sourceMeta(name)?.physical;
 }
@@ -214,18 +240,9 @@ export function sourceIsDigital(name: string | null | undefined): boolean {
 // medium-glyph tint. Prefers the user-assigned
 // `sourceLabel`; falls back to the platform inferred from the URL/receipt; null
 // when neither applies (callers then use the neutral default, e.g. --c-ok).
-// Generic "default" source names that stay MONOCHROME — a catch-all bucket, not
-// a branded source with its own hue, so it reads as the neutral dot (grey in
-// mono / green in colour themes) regardless of any assigned colour. Two buckets:
-//   • "record store" — any physical shop (new or used), the physical default;
-//   • "unknown" — an unnamed / unavailable digital source, the digital default.
-// Forced-neutral so a stale assigned colour can never override the default look.
-const NEUTRAL_SOURCE_NAMES = new Set(["record store", "unknown"]);
-
 export function releaseSourceColor(r: Release): string | null {
-  if (NEUTRAL_SOURCE_NAMES.has((r.sourceLabel ?? "").trim().toLowerCase())) {
-    return null;
-  }
+  // Stays grey even when its link points at a known store.
+  if (sourceIsNeutral(r.sourceLabel)) return null;
   const assigned = sourceColor(r.sourceLabel);
   if (assigned) return assigned;
   const p = sourcePlatform(r);
@@ -257,18 +274,21 @@ export function hasDigitalCounterpart(r: Release): boolean {
   return p ? sourceIsDigital(p.label) : false;
 }
 
-// The "physical half" of a pairing, for a digital release: does it also exist
-// physically? Evidence is a Discogs catalogue link (`discogsId` = a physical
-// release entry). Physical is otherwise a DELIBERATE PER-RELEASE choice
-// (`pairedOverride`, handled in isPaired), NOT a source-wide flag: a dual-nature
-// store like Bandcamp is vinyl for a few releases and a download for the rest,
-// so inferring "physical" from the source would paint every Bandcamp release at
-// once. (Source-wide physical inference was removed for exactly that reason.)
+// Sources that only sell physical copies, so a digital release from one is a
+// rip of something you own. Deliberately not the per-source `physical` flag:
+// stores like Bandcamp and CPU sell both, and inferring from those would mark
+// every download as owned physically.
+const PHYSICAL_ONLY_SOURCES = new Set(["record store"]);
+
+// The "physical half" of a pairing, for a digital release: do you also own it
+// physically? Only where it came from can say so. A Discogs link can't: it
+// identifies the release, and most digital purchases have one. Otherwise
+// physical is a per-release choice (`pairedOverride`, see isPaired).
 export function hasPhysicalCounterpart(r: Release): boolean {
-  return r.discogsId != null;
+  return PHYSICAL_ONLY_SOURCES.has(sourceKey(r.sourceLabel));
 }
 
-// A release is "paired" — recorded, and named in the list tooltip — when it exists
+// A release is "paired" — lit for both in the card's medium row — when it exists
 // in BOTH physical and digital form: a physical row with a digital half, or a
 // digital row with a physical half.
 export function isPaired(r: Release): boolean {
@@ -277,6 +297,25 @@ export function isPaired(r: Release): boolean {
   if (r.medium === "physical") return hasDigitalCounterpart(r);
   if (r.medium === "digital") return hasPhysicalCounterpart(r);
   return false;
+}
+
+// What you have of a release, in each form: its own medium, plus the other one
+// when it is paired. Drives the medium row on the release card.
+export function ownedMedia(r: Release): { digital: boolean; physical: boolean } {
+  const paired = isPaired(r);
+  return {
+    digital: r.medium === "digital" || (r.medium === "physical" && paired),
+    physical: r.medium === "physical" || (r.medium === "digital" && paired),
+  };
+}
+
+// The digital copy: whole, partial (the source only gave part of it), or none
+// (physical only). Track counts don't come into it: the track dots show missing
+// tracks, and an incomplete rip still counts as whole here. The source dot
+// draws partial; none is only in its tooltip.
+export function digitalCopy(r: Release): "full" | "partial" | "none" {
+  if (!ownedMedia(r).digital) return "none";
+  return sourceIsPartial(r.sourceLabel) ? "partial" : "full";
 }
 
 export function isHttpUrl(s: string | null | undefined): boolean {

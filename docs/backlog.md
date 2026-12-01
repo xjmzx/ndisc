@@ -314,6 +314,30 @@ but is slow under the 60-requests-a-minute limit for a large collection and
 needs a progress line. Open: where the username is kept, if anywhere (config,
 not the keyring).
 
+## Physical label: say which kind of media (possible addition, 2026-12-01)
+
+**Why.** A list row says `physical` after the format when you have the release
+physically. It doesn't say whether that is a record, a CD, or a cassette.
+
+**Idea.** Show the kind of media instead: `12"`, `LP`, `CD`, `cassette`. Keep
+the rule for when it shows (`ownedMedia(r).physical`), so the label, the
+medium row, and the physical filter still agree. Keep it as text: marks in
+the source dot's centre were tried and dropped as distracting and unclear.
+
+**What the data can support.** On the live catalogue, 445 releases have the
+label:
+
+- 127 have a physical main medium. `format` holds the kind of media, as
+  Discogs text (`12", 45 RPM, EP`, `2xLP, Album`, `Cass, Mixed`), so a short
+  label means picking the media out of it. The row already shows that text.
+- 318 have a digital main medium. `format` mostly describes the files
+  (`FLAC 16/44.1`, `MP3 320`), so it can't name the physical copy. A linked
+  Discogs release could, but a Discogs link alone doesn't prove you own that
+  edition.
+
+**Open.** Whether the kind of media is worth a new local field. Without one,
+those 318 can only say `physical`.
+
 ## Ideas, not agreed (recorded 2026-11-17)
 
 Loose thoughts for later, kept here so they aren't lost. None is planned and

@@ -16,8 +16,10 @@ import {
   hasBandcampReceipt,
   isHttpUrl,
   sourceColor,
+  sourceIsPartial,
   sourcePlatform,
 } from "../lib/source";
+import { Dot } from "./SourceDot";
 import { useSourceMetaVersion } from "../hooks/useSourceMeta";
 
 // Minimal full-screen tabular view for batch-editing release metadata. Dense,
@@ -491,12 +493,12 @@ export function BatchEditView({
                   disabled={!linkable}
                   onClick={() => linkable && openUrl(r.source!)}
                   className={cn(
-                    "w-2 h-2 rounded-full justify-self-center shrink-0",
+                    "w-2.5 h-2.5 rounded-full justify-self-center shrink-0",
                     linkable && "cursor-pointer hover:scale-125 transition-transform",
                   )}
                   style={
                     dot.kind === "chosen"
-                      ? { backgroundColor: dot.color }
+                      ? { color: dot.color }
                       : { boxShadow: `inset 0 0 0 1.5px ${dot.color}` }
                   }
                   title={
@@ -511,7 +513,15 @@ export function BatchEditView({
                   aria-label={
                     dot.kind === "chosen" ? `Source: ${dot.name}` : `Suggested source: ${dot.name}`
                   }
-                />
+                >
+                  {dot.kind === "chosen" && (
+                    <Dot
+                      size={10}
+                      shape={sourceIsPartial(dot.name) ? "partial" : "full"}
+                      className="block"
+                    />
+                  )}
+                </button>
               )}
               {COLUMNS.map((c) => {
                 const raw = c.get(r);

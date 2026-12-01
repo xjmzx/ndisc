@@ -85,7 +85,8 @@ export function isFilterActive(f: FilterContext): boolean {
 
 export function describeFilter(f: FilterContext): string {
   const parts: string[] = [];
-  if (f.medium) parts.push(f.medium);
+  // Physical takes in digital releases you also have physically.
+  if (f.medium) parts.push(f.medium === "physical" ? "have physically" : f.medium);
   if (f.publishStateFilter)
     parts.push(publishStateMeta(f.publishStateFilter).label.toLowerCase());
   if (f.labelFilter === "with_label") parts.push("has label");

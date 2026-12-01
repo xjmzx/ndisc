@@ -85,9 +85,13 @@ import {
 import {
   sourceColor,
   sourceIsDigital,
-  isPaired,
+  sourceIsNeutral,
+  sourceIsPartial,
+  ownedMedia,
   setSourceMeta,
 } from "../lib/source";
+import { useSourceMetaVersion } from "../hooks/useSourceMeta";
+import { Dot } from "./SourceDot";
 
 const TYPE_OPTIONS = [
   "music",
@@ -682,7 +686,7 @@ export function ReleaseDetail({
     onChanged({ ...release, sourceLabel: v });
   }
 
-  // Per-release pairing override (also-physical / also-digital). Local-only,
+  // Whether you also have this release in the other medium. Local-only,
   // like the source label — must not clear publish markers.
   async function onChangePaired(v: boolean | null) {
     if (!release.id) return;
@@ -835,9 +839,17 @@ export function ReleaseDetail({
         <div className="flex-1 min-w-0 flex items-start justify-between gap-3">
           <dl className="grid grid-cols-[max-content_1fr] gap-x-3 gap-y-1.5
                          text-xs min-w-0">
-            {primaryFields.map(([label, value]) => (
-              <NaRow key={label} label={label} value={toDisplay(value)} />
-            ))}
+            {primaryFields.map(([label, value]) =>
+              label === "medium" && release.medium ? (
+                <MediumRow
+                  key={label}
+                  release={release}
+                  onChange={onChangePaired}
+                />
+              ) : (
+                <NaRow key={label} label={label} value={toDisplay(value)} />
+              ),
+            )}
             {(release.trackCount != null || release.trackTotal != null) && (
               <>
                 <dt className="text-muted">tracks</dt>
@@ -862,18 +874,15 @@ export function ReleaseDetail({
               </>
             )}
             {/* Discs — always shown so the count is manually editable, not
-                only Discogs-enriched. A physical release (or a digital one
-                ticked +physical) shows a set count as the solid badge; a
+                only Discogs-enriched. A release you own physically (see the
+                medium row) shows a set count as the solid badge; a
                 digital-only release, or no count, is a flat muted square of
                 the same shape. Backend caps at 99; enrich stays canonical. */}
             <dt className="text-muted">discs</dt>
             <dd className="text-fg/90 min-w-0 flex items-center">
               <DiscCountField
                 value={release.discTotal ?? null}
-                physical={
-                  release.medium === "physical" ||
-                  (release.medium === "digital" && isPaired(release))
-                }
+                physical={ownedMedia(release).physical}
                 onChange={onChangeDiscTotal}
               />
             </dd>
@@ -973,7 +982,7 @@ export function ReleaseDetail({
       </div>
 
       {/* Three fixed rows, mirrored in Add release: type · category · label ·
-          source · +physical / catalog · country · link · folder / electronic
+          source / catalog · country · link · folder / electronic
           + genres. Separate rows (not one wrapping line) so the breaks hold
           at any width and the row spacing is exactly the 8px between them. */}
       <div className="mt-3 space-y-2 text-xs">
@@ -1028,7 +1037,6 @@ export function ReleaseDetail({
           value={release.sourceLabel ?? null}
           onChange={onChangeSource}
         />
-        <PairedToggle release={release} onChange={onChangePaired} />
       </div>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
         <EditableText
@@ -1700,43 +1708,68 @@ interface EditableSourceProps {
 // Acquisition-source editor: assign WHERE/how a release was obtained. The name
 // is a free-text category (pick an existing one from the datalist or type a new
 // store — the vocabulary is just the set of names in use). Per-name presentation
-// lives in localStorage: a colour (the swatch, and the list's medium-
-// glyph tint) and a "digital" flag marking the source as a download you own —
+// lives in localStorage: a colour (the swatch, and the list's source-
+// dot tint) and a "digital" flag marking the source as a download you own —
 // which lets a physical release from it count as a physical+digital pairing.
-// Per-release pairing toggle: does this release ALSO exist in the other medium
-// (a digital release that's also on vinyl, or vice-versa)? A deliberate
-// per-release choice that overrides the source/Discogs inference in isPaired —
-// so a dual-nature store like Bandcamp stays digital-only by default and you
-// tick only the specific releases that are also physical. Checked reflects the
-// effective paired state; toggling writes an explicit override.
-function PairedToggle({
+// The medium row: what you have of this release, as two labels lit when you
+// have it. The release's own medium (the one it publishes as) is fixed; the
+// other is a per-release choice that overrides the default in isPaired. Local
+// only, so it never marks the release stale.
+function MediumRow({
   release,
   onChange,
 }: {
   release: Release;
-  onChange: (value: boolean | null) => void | Promise<void>;
+  onChange: (value: boolean) => void | Promise<void>;
 }) {
-  if (release.medium !== "physical" && release.medium !== "digital") return null;
-  const counterpart = release.medium === "digital" ? "physical" : "digital";
-  const paired = isPaired(release);
-  const overridden = release.pairedOverride != null;
+  // A physical release's default depends on its source's "gives downloads".
+  useSourceMetaVersion();
+  const owned = ownedMedia(release);
+  const chip = (on: boolean) =>
+    cn(
+      "rounded px-1.5 leading-[1.125rem] transition-colors",
+      on ? "bg-fg/15 text-fg" : "bg-surface/50 text-muted/60",
+    );
   return (
-    <label
-      title={
-        `This release also exists as a ${counterpart} edition — noted in the ` +
-        `list tooltip as a physical + digital pairing. Per-release; overrides the source default` +
-        (overridden ? " (set explicitly)." : " (currently auto).")
-      }
-      className="h-6 inline-flex items-center gap-1.5 px-1.5 text-[10px]
-                 text-fg/80 cursor-pointer select-none whitespace-nowrap"
-    >
-      <TickBox
-        checked={paired}
-        onChange={onChange}
-        ariaLabel={`also ${counterpart}`}
-      />
-      +{counterpart}
-    </label>
+    <>
+      <dt className="text-muted">medium</dt>
+      <dd className="min-w-0 flex items-center gap-1.5">
+        {(["digital", "physical"] as const).map((m) => {
+          const on = owned[m];
+          if (m === release.medium) {
+            return (
+              <span
+                key={m}
+                className={cn(chip(true), "cursor-default")}
+                title="This release's main medium, and what it publishes as"
+              >
+                {m}
+              </span>
+            );
+          }
+          return (
+            <button
+              key={m}
+              type="button"
+              aria-pressed={on}
+              onClick={() => void onChange(!on)}
+              title={
+                (on
+                  ? `You also have a ${m} copy. Click if you don't.`
+                  : `No ${m} copy. Click if you have one.`) +
+                (release.pairedOverride == null
+                  ? " (Default for this release.)"
+                  : " (Set by you.)") +
+                " Not published."
+              }
+              className={cn(chip(on), "cursor-pointer hover:bg-fg/25 hover:text-fg")}
+            >
+              {m}
+            </button>
+          );
+        })}
+      </dd>
+    </>
   );
 }
 
@@ -1795,13 +1828,12 @@ function EditableSource({ value, onChange }: EditableSourceProps) {
                      border-surface/60 hover:border-accent/50 transition-colors
                      text-left text-fg/90"
         >
-          <span
-            className="shrink-0 w-2.5 h-2.5 rounded-full border border-surface"
-            style={
-              swatch
-                ? { backgroundColor: swatch }
-                : { backgroundColor: "transparent" }
-            }
+          {/* Same shapes and grey as the list's source dot. */}
+          <Dot
+            size={12}
+            shape={sourceIsPartial(value) ? "partial" : "full"}
+            className={cn("shrink-0", !swatch && "text-muted")}
+            style={swatch ? { color: swatch } : undefined}
           />
           <span
             className={`flex-1 truncate ${value ? "" : "italic text-muted/50"}`}
@@ -1852,10 +1884,11 @@ function EditableSource({ value, onChange }: EditableSourceProps) {
           committed. A source can be both (e.g. Bandcamp vinyl → download too). */}
       {value && (
         <>
+          {!sourceIsNeutral(value) && (
           <input
             type="color"
             aria-label="source colour"
-            title="Source colour (tints the medium dot in the list)"
+            title="Source colour (tints the source dot in the list)"
             value={swatch ?? "#888888"}
             onChange={(e) => {
               setSourceMeta(value, { color: e.target.value });
@@ -1864,8 +1897,9 @@ function EditableSource({ value, onChange }: EditableSourceProps) {
             className="w-6 h-6 rounded bg-surface border border-surface/60
                        cursor-pointer p-0.5"
           />
+          )}
           <label
-            title={`Every release from ${value} comes with a download you own, so its physical releases count as physical + digital too. A setting for the whole source; for one release, use +digital instead.`}
+            title={`Every release from ${value} comes with a download you own, so its physical releases count as digital too. A setting for the whole source; for one release, use digital in the medium row instead.`}
             className="h-6 inline-flex items-center gap-1.5 px-1 text-[10px]
                        text-fg/80 cursor-pointer select-none"
           >

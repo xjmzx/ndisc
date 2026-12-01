@@ -98,8 +98,16 @@ multi-database switcher in the header.
   release (Bandcamp, a record store, a marketplace…), mirroring the label
   pattern: the vocabulary is the distinct set of assigned values and
   colours live in `localStorage`. Local provenance only — never published.
-  Per-source metadata (colour, a `digital` flag) drives a source dot and
-  colours the physical↔digital **pairing** indicator.
+  Each source's colour tints its dot in the list. Record Store, Unknown, and
+  no source share one grey. End any source's name with `(partial)` when it
+  only gave you part of a release: it keeps that source's colour, and its dot
+  fades from left to right.
+- **Digital and physical copies** — the release card's medium row shows which
+  you have. The main medium is fixed; click the other to turn it on or off.
+  That choice is local and never published. Without one, a digital release
+  counts as physical only if its source is Record Store: a Discogs link
+  doesn't mean you own the record. In the list, a `physical` label follows
+  the format, and the physical filter finds the same releases.
 - **Merge** two rows that are really one release (a physical Discogs copy
   plus a digital Bandcamp purchase): pick a survivor, backfill its empty
   provenance / count fields from the loser, retract the loser's live

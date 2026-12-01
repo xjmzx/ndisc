@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { Section } from "./Section";
 import { genreDisplay } from "../lib/genre";
-import { sourceColor } from "../lib/source";
+import { sourceColor, sourceIsPartial } from "../lib/source";
 import { useSourceMetaVersion } from "../hooks/useSourceMeta";
 import {
   getLibraryBreakdown,
@@ -398,16 +398,15 @@ function genreColor(value: string): string {
 }
 
 // The source's own colour (user-set or seeded). A "<name> (partial)" source
-// with no colour of its own borrows a paler <name>. Uncoloured sources get a
-// neutral tone, and "not set" a fainter one, so the two never read as the same.
+// shares that colour, so it is drawn paler: a bar has no shape to say
+// "partial" with. Uncoloured sources and "not set" share one grey, as in the
+// list; the legend names them.
 function sourceBarColor(value: string): string {
-  if (value === SOURCE_UNSET) return "rgb(var(--c-muted) / 0.4)";
-  const own = sourceColor(value);
-  if (own) return own;
-  const base = /^(.*)\s+\(partial\)$/i.exec(value)?.[1];
-  const baseColor = base ? sourceColor(base) : null;
-  if (baseColor) return `color-mix(in srgb, ${baseColor} 55%, transparent)`;
-  return "rgb(var(--c-fg) / 0.55)";
+  if (value === SOURCE_UNSET) return "rgb(var(--c-muted))";
+  const color = sourceColor(value) ?? "rgb(var(--c-muted))";
+  return sourceIsPartial(value)
+    ? `color-mix(in srgb, ${color} 55%, transparent)`
+    : color;
 }
 
 function sourceLabel(value: string): string {

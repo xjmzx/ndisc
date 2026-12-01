@@ -117,9 +117,12 @@ import {
   sourceColor,
   releaseSourceColor,
   releaseSourceName,
-  isPaired,
+  digitalCopy,
+  ownedMedia,
+  sourceIsPartial,
   hasBandcampReceipt,
 } from "../lib/source";
+import { Dot } from "./SourceDot";
 import { useSourceMetaVersion } from "../hooks/useSourceMeta";
 import {
   PUBLISH_STATES,
@@ -176,6 +179,9 @@ interface Props {
 }
 
 type MediumFilter = "" | "physical" | "digital";
+
+// The row's publish and source dots share one size, so they read as a pair.
+const ROW_DOT = 9.17;
 
 // Alphabetical index bucket for the left rail. Keys off the artist (the list's
 // sort key). Diacritics fold to their base letter so accents don't spawn
@@ -1510,7 +1516,9 @@ export function ReleaseList({
     try {
       const list = await listReleases(
         query,
-        medium || undefined,
+        // Physical is narrowed below, not in SQL: it means every release you
+        // have physically, which follows from its source and your choices.
+        medium === "digital" ? medium : undefined,
         undefined, // needsCover — superseded by the web-image filter
         publishStateFilter || undefined,
         labelFilter || undefined,
@@ -1521,7 +1529,11 @@ export function ReleaseList({
         sourceLinkFilter || undefined,
         scopeId,
       );
-      setItems(list);
+      setItems(
+        medium === "physical"
+          ? list.filter((r) => ownedMedia(r).physical)
+          : list,
+      );
     } catch (e) {
       setError(String(e));
     } finally {
@@ -1688,9 +1700,9 @@ export function ReleaseList({
           onChange={(v) => setMedium(v as MediumFilter)}
           filledValue="physical"
           outlinedValue="digital"
-          tooltipDefault="Filter by medium — click cycles physical / digital / any"
-          tooltipFilled="Medium: physical (click for digital)"
-          tooltipOutlined="Medium: digital (click to clear)"
+          tooltipDefault="Filter by medium — click cycles have physically / main medium digital / any"
+          tooltipFilled="Everything you have physically, with or without a digital copy (click for digital)"
+          tooltipOutlined="Main medium: digital (click to clear)"
         />
         <SourceFilterMenu
           value={sourceFilter}
@@ -3041,9 +3053,27 @@ export function ReleaseList({
                     <span className="text-muted">·</span> {r.title}
                   </div>
                   <div className="text-muted text-[10px] truncate">
-                    {[r.year, r.format, r.label, r.catalogNumber]
-                      .filter(Boolean)
-                      .join(" · ")}
+                    {/* The physical label follows the format: the format is
+                        the copy you have (often the files), the label says
+                        you have it physically too. Same rule as the card's
+                        medium row and the physical filter. */}
+                    {ownedMedia(r).physical ? (
+                      <>
+                        {[r.year, r.format].filter(Boolean).join(" · ")}
+                        <span
+                          className="mx-1.5 px-1 py-px rounded-sm bg-fg/15
+                                     text-fg/80 text-[9px]"
+                          title="You have a physical copy"
+                        >
+                          physical
+                        </span>
+                        {[r.label, r.catalogNumber].filter(Boolean).join(" · ")}
+                      </>
+                    ) : (
+                      [r.year, r.format, r.label, r.catalogNumber]
+                        .filter(Boolean)
+                        .join(" · ")
+                    )}
                   </div>
                 </div>
                 <div className="flex items-center gap-1.5 shrink-0">
@@ -3102,44 +3132,16 @@ export function ReleaseList({
                       <MicVocal size={12} />
                     </span>
                   )}
-                  {/* State cluster: 4-state publish dot + medium share one
-                      neutral rounded-rectangle bg (non-interactive — state
-                      only). Dot colour = the shared publish-state vocabulary
+                  {/* State cluster: the 4-state publish dot + the source dot
+                      share one neutral pill (non-interactive — state only).
+                      Publish colour = the shared publish-state vocabulary
                       (never grey · published nostr-purple · stale amber ·
-                      retracted red), matching the toolbar state filter. */}
+                      retracted red), matching the toolbar state filter.
+                      Both dots are ROW_DOT across. Each carries its own
+                      tooltip and the pill has none. */}
                   <div
-                    className={cn(
-                      "shrink-0 inline-flex items-center justify-center",
-                      "gap-1 px-1.5 h-5 min-w-[38px] rounded-full",
-                      // The same neutral pill on every row. A paired release
-                      // (physical + digital, see isPaired in lib/source.ts)
-                      // used to swap it for a source-tinted fill; that was
-                      // removed 2026-10-02 — most "paired" rows were only a
-                      // digital release with a Discogs link, and the fill
-                      // repeated the source colour the medium dot already
-                      // carries. Pairing now shows in the tooltip only.
-                      "bg-surface/60",
-                    )}
-                    title={
-                      isPaired(r)
-                        ? [
-                            "Physical + digital — paired",
-                            r.filePath ? `Files: ${r.filePath}` : null,
-                            r.discogsId != null
-                              ? `Discogs: ${r.discogsId}`
-                              : null,
-                            hasBandcampReceipt(r) ||
-                            releaseSourceName(r)?.toLowerCase() === "bandcamp"
-                              ? "Bandcamp download"
-                              : null,
-                            releaseSourceName(r)
-                              ? `Source: ${releaseSourceName(r)}`
-                              : null,
-                          ]
-                            .filter(Boolean)
-                            .join("\n")
-                        : undefined
-                    }
+                    className="shrink-0 inline-flex items-center justify-center
+                               gap-1 px-1.5 h-5 rounded-full bg-surface/60"
                   >
                     {(() => {
                       const m = publishStateMeta(publishStateOf(r));
@@ -3149,65 +3151,64 @@ export function ReleaseList({
                           aria-label={`publish state: ${m.label}`}
                           className="inline-flex"
                         >
-                          <StateDot className={cn("shrink-0", m.dot)} />
+                          <Dot size={ROW_DOT} className={cn("shrink-0", m.dot)} />
                         </span>
                       );
                     })()}
-                    {/* Medium — the same StateDot as the publish dot, at the
-                        same size; a physical release carries a spindle hole.
-                        Tinted by acquisition source (Bandcamp blue, Boomkat
-                        olive, CPU white…) so a release's origin reads at a
-                        glance; grey otherwise, darker when no source is set. */}
+                    {/* Source — its colour, fading if it only gave part of the
+                        digital copy (see SourceDot). What you have physically
+                        is the label after the format. */}
                     {(() => {
-                      // Tint the medium glyph by acquisition source — the
-                      // assigned `sourceLabel` colour wins, falling back to the
-                      // platform inferred from the URL/receipt; neutral when
-                      // neither applies.
-                      // Three shades without a source colour: a named neutral
-                      // source (Record Store, Unknown) is mid grey; no source
-                      // at all is a darker grey, so a gap reads as a gap and
-                      // never as CPU's white.
+                      if (r.medium !== "physical" && r.medium !== "digital") {
+                        return null;
+                      }
+                      // Tint by acquisition source — the assigned
+                      // `sourceLabel` colour wins, falling back to the
+                      // platform inferred from the URL/receipt.
+                      // One grey without a source colour, whether that is
+                      // Record Store or no source at all: no stated source
+                      // means the same thing. The tooltip tells them apart.
                       const color = releaseSourceColor(r);
                       const name = releaseSourceName(r);
-                      const tip = name ? ` · ${name}` : " · no source set";
-                      const tint = color ? { color } : undefined;
-                      const neutral = name ? "text-muted" : "text-muted/45";
-                      if (r.medium === "physical") {
-                        return (
-                          <span
-                            title={`physical${tip}`}
-                            aria-label={`physical${tip}`}
-                            className={cn(
-                              "grid place-items-center",
-                              // Neutral inner dot: mid grey for Record Store /
-                              // Unknown, darker with no source (see above).
-                              // A named source tints this via `style` instead.
-                              !color && neutral,
-                            )}
-                            style={tint}
-                          >
-                            <StateDot hole />
-                          </span>
-                        );
-                      }
-                      if (r.medium === "digital") {
-                        return (
-                          <span
-                            title={`digital${tip}`}
-                            aria-label={`digital${tip}`}
-                            className={cn(
-                              "grid place-items-center",
-                              // Neutral digital inner dot: same greys as
-                              // physical. Named source tints via `style`.
-                              !color && neutral,
-                            )}
-                            style={tint}
-                          >
-                            <StateDot />
-                          </span>
-                        );
-                      }
-                      return null;
+                      const copy = digitalCopy(r);
+                      const owned = ownedMedia(r);
+                      const have =
+                        copy === "none"
+                          ? "Physical only"
+                          : [
+                              copy === "partial"
+                                ? "Partial digital copy"
+                                : "Digital copy",
+                              owned.physical ? "physical copy" : null,
+                            ]
+                              .filter(Boolean)
+                              .join(" + ");
+                      const tip = [
+                        have,
+                        name ? `Source: ${name}` : "No source set",
+                        hasBandcampReceipt(r) ? "Bandcamp purchase receipt" : null,
+                        r.filePath ? `Files: ${r.filePath}` : null,
+                      ]
+                        .filter(Boolean)
+                        .join("\n");
+                      return (
+                        <span
+                          role="img"
+                          title={tip}
+                          aria-label={`${have}, ${name ? `source ${name}` : "no source set"}`}
+                          className={cn(
+                            "inline-flex",
+                            !color && "text-muted",
+                          )}
+                          style={color ? { color } : undefined}
+                        >
+                          <Dot
+                            size={ROW_DOT}
+                            shape={copy === "partial" ? "partial" : "full"}
+                            className="shrink-0"
+                          />
+                        </span>
+                      );
                     })()}
                   </div>
                 </div>
@@ -3292,45 +3293,6 @@ interface FilterToggleProps {
   // instead of the default `accent`. Used for the Bandcamp source toggle so it
   // reads in the same blue as the source dot.
   color?: string;
-}
-
-// One dot of the row's state pair (publish state · medium). Every dot in the
-// pair is THIS shape at THIS size, so the two always share a centre line.
-//
-// They used to be three different lucide glyphs — Circle at 10 for the publish
-// state, Circle at 11 for a digital release, a filled Disc3 at 12 for a
-// physical one — which put the right-hand dot a pixel or two larger than the
-// left on every row. lucide also strokes its circle, and with a translucent
-// colour (`text-fg/70`) the stroke overlapping the fill drew a brighter rim.
-// A single unstroked circle has neither problem.
-//
-// `hole` is the physical mark: the same disc with a spindle hole, so medium is
-// still told by shape now that it is no longer told by size.
-function StateDot({
-  hole = false,
-  className,
-}: {
-  hole?: boolean;
-  className?: string;
-}) {
-  return (
-    <svg
-      width={10}
-      height={10}
-      viewBox="0 0 24 24"
-      aria-hidden="true"
-      className={className}
-    >
-      <path
-        fill="currentColor"
-        fillRule="evenodd"
-        d={
-          "M12 1a11 11 0 1 0 0 22a11 11 0 1 0 0-22Z" +
-          (hole ? "M12 8a4 4 0 1 0 0 8a4 4 0 1 0 0-8Z" : "")
-        }
-      />
-    </svg>
-  );
 }
 
 function FilterToggle({
@@ -3504,9 +3466,10 @@ function SourceFilterMenu({
                 onClick={() => pick(v)}
                 className={item(value === v)}
               >
-                <Circle
-                  size={8}
-                  fill="currentColor"
+                <Dot
+                  size={10}
+                  shape={sourceIsPartial(s.name) ? "partial" : "full"}
+                  className="shrink-0"
                   style={{ color: sourceColor(s.name) ?? "rgb(var(--c-muted))" }}
                 />
                 <span className="flex-1 min-w-0 truncate">{s.name}</span>
@@ -3522,7 +3485,7 @@ function SourceFilterMenu({
             onClick={() => pick("unset")}
             className={cn(item(value === "unset"), "border-t border-surface/60 mt-1 pt-2")}
           >
-            <Circle size={8} className="text-muted/45" />
+            <Dot size={10} className="shrink-0 text-muted" />
             Not set
           </button>
         </div>
