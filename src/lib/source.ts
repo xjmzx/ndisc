@@ -258,17 +258,20 @@ export function releaseSourceName(r: Release): string | null {
   return sourcePlatform(r)?.label ?? null;
 }
 
-// The "digital half" of a physical+digital pairing. A physical release counts
-// as paired when there's evidence it also
-// exists digitally, by ANY route (the point of "pairing in many ways"):
-//   • local files on disk (filePath), or
-//   • an acquisition source flagged as digital (a download you own) — either the
-//     assigned sourceLabel, or the platform inferred from its URL/receipt.
-// Digital-ness is driven entirely by per-source metadata (sourceIsDigital), so
-// there is no hard-coded platform here: flag any new download store and its
-// releases pair automatically. A physical-only shop is not a digital half.
+// The "digital half" of a physical+digital pairing. A linked folder answers it
+// either way, because it has been looked in:
+//   • tracks or videos found → yes (so is a folder not counted yet);
+//   • neither found → no, even from a source that gives downloads. The
+//     download may never have been made, or be a release of its own (Fah's
+//     12" and its album share a catalogue number).
+// With no folder, a source flagged as digital (a download you own) counts:
+// either the assigned sourceLabel, or the platform inferred from its
+// URL/receipt. That is driven entirely by per-source metadata
+// (sourceIsDigital), so there is no hard-coded platform here.
 export function hasDigitalCounterpart(r: Release): boolean {
-  if ((r.filePath ?? "").trim()) return true;
+  if ((r.filePath ?? "").trim()) {
+    return r.trackCount !== 0 || (r.videoCount ?? 0) > 0;
+  }
   if (sourceIsDigital(r.sourceLabel)) return true;
   const p = sourcePlatform(r);
   return p ? sourceIsDigital(p.label) : false;
