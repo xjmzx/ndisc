@@ -29,7 +29,14 @@ import {
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { ask, open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { Section } from "./Section";
-import { ViewToggle, type ReleaseLayout } from "./ViewToggle";
+import {
+  GridSortToggle,
+  ViewToggle,
+  readGridSort,
+  saveGridSort,
+  type GridSort,
+  type ReleaseLayout,
+} from "./ViewToggle";
 import { CoverGrid } from "./CoverGrid";
 import { CountBadge, LeafDots } from "./LeafIcon";
 import { useReview } from "../lib/review";
@@ -116,7 +123,7 @@ import { IgnoredFoldersDialog } from "./IgnoredFoldersDialog";
 import {
   sourceColor,
   releaseSourceColor,
-  releaseSourceName,
+  sourceSummary,
   digitalCopy,
   ownedMedia,
   sourceIsPartial,
@@ -230,6 +237,10 @@ export function ReleaseList({
   const [sourceLinkFilter, setSourceLinkFilter] = useState<
     "" | SourceLinkFilter
   >("");
+  // Cover grids only, and remembered. CoverGrid sorts its own copy, so `items`
+  // (the list, its index rail and `visibleIds`) keeps artist order.
+  const [gridSort, setGridSort] = useState<GridSort>(readGridSort);
+  useEffect(() => saveGridSort(gridSort), [gridSort]);
   const [items, setItems] = useState<Release[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -1645,7 +1656,14 @@ export function ReleaseList({
   return (
     <Section
       title=""
-      icon={<ViewToggle value={layout} onChange={onLayoutChange} />}
+      icon={
+        <>
+          <ViewToggle value={layout} onChange={onLayoutChange} />
+          {layout !== "list" && (
+            <GridSortToggle value={gridSort} onChange={setGridSort} />
+          )}
+        </>
+      }
       bodyClassName="lg:min-h-0"
       right={
         <span className="text-xs text-muted">
@@ -2927,6 +2945,7 @@ export function ReleaseList({
           <CoverGrid
             items={items}
             layout={layout}
+            sort={gridSort}
             onSelect={(r) => {
               onSelect(r);
               onLayoutChange("list");
@@ -3169,23 +3188,11 @@ export function ReleaseList({
                       // Record Store or no source at all: no stated source
                       // means the same thing. The tooltip tells them apart.
                       const color = releaseSourceColor(r);
-                      const name = releaseSourceName(r);
                       const copy = digitalCopy(r);
-                      const owned = ownedMedia(r);
-                      const have =
-                        copy === "none"
-                          ? "Physical only"
-                          : [
-                              copy === "partial"
-                                ? "Partial digital copy"
-                                : "Digital copy",
-                              owned.physical ? "physical copy" : null,
-                            ]
-                              .filter(Boolean)
-                              .join(" + ");
+                      const { have, source } = sourceSummary(r);
                       const tip = [
                         have,
-                        name ? `Source: ${name}` : "No source set",
+                        source,
                         hasBandcampReceipt(r) ? "Bandcamp purchase receipt" : null,
                         r.filePath ? `Files: ${r.filePath}` : null,
                       ]
@@ -3195,7 +3202,7 @@ export function ReleaseList({
                         <span
                           role="img"
                           title={tip}
-                          aria-label={`${have}, ${name ? `source ${name}` : "no source set"}`}
+                          aria-label={`${have}, ${source}`}
                           className={cn(
                             "inline-flex",
                             !color && "text-muted",

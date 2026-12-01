@@ -19,6 +19,29 @@ export function readLayout(): ReleaseLayout {
   return "list";
 }
 
+// Order of the cover grids. The list keeps artist order: its index rail is
+// alphabetical by artist.
+export type GridSort = "artist" | "year";
+
+const SORT_STORAGE_KEY = "ndisc.homeGridSort";
+
+export function readGridSort(): GridSort {
+  try {
+    if (localStorage.getItem(SORT_STORAGE_KEY) === "year") return "year";
+  } catch {
+    /* storage unavailable */
+  }
+  return "artist";
+}
+
+export function saveGridSort(v: GridSort) {
+  try {
+    localStorage.setItem(SORT_STORAGE_KEY, v);
+  } catch {
+    /* not remembered, still applied */
+  }
+}
+
 // Resting colour per button: a step along accent → mauve, as glmps steps
 // along its primary → accent, so the control reads as one tinted strip.
 const restColor = (i: number): string =>
@@ -66,6 +89,40 @@ export function ViewToggle({
           <rect x="1" y="8.5" width="10" height="1.5" rx="0.5" />
         </svg>
       </Btn>
+    </div>
+  );
+}
+
+const SORTS: { v: GridSort; text: string; title: string }[] = [
+  { v: "artist", text: "artist", title: "Sort by artist" },
+  { v: "year", text: "year", title: "Sort by year, newest first" },
+];
+
+export function GridSortToggle({
+  value,
+  onChange,
+}: {
+  value: GridSort;
+  onChange: (v: GridSort) => void;
+}) {
+  return (
+    <div className="inline-flex rounded overflow-hidden shrink-0 bg-surface/60">
+      {SORTS.map(({ v, text, title }) => (
+        <button
+          key={v}
+          type="button"
+          onClick={() => onChange(v)}
+          aria-label={title}
+          aria-pressed={value === v}
+          title={title}
+          className={cn(
+            "px-2 py-1 text-[11px] font-normal transition-colors",
+            value === v ? "bg-accent/15 text-accent" : "text-muted hover:text-fg",
+          )}
+        >
+          {text}
+        </button>
+      ))}
     </div>
   );
 }

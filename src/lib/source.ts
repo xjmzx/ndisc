@@ -321,6 +321,25 @@ export function digitalCopy(r: Release): "full" | "partial" | "none" {
   return sourceIsPartial(r.sourceLabel) ? "partial" : "full";
 }
 
+// What a release's source mark says in words: what you have, then where it came
+// from. Shared by the list's source dot and the small cover grids' chip.
+export function sourceSummary(r: Release): { have: string; source: string } {
+  const copy = digitalCopy(r);
+  const name = releaseSourceName(r);
+  return {
+    have:
+      copy === "none"
+        ? "Physical only"
+        : [
+            copy === "partial" ? "Partial digital copy" : "Digital copy",
+            ownedMedia(r).physical ? "physical copy" : null,
+          ]
+            .filter(Boolean)
+            .join(" + "),
+    source: name ? `Source: ${name}` : "No source set",
+  };
+}
+
 export function isHttpUrl(s: string | null | undefined): boolean {
   return !!s && (s.startsWith("http://") || s.startsWith("https://"));
 }

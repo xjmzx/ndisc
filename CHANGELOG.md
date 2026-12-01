@@ -23,6 +23,28 @@ wave; an app-only change bumps ndisc alone. See
 
 ## Unreleased
 
+## 0.13.0 — 2026-12-02
+
+### Added
+- **Sort the cover grids by year.** An **artist / year** switch beside the
+  layout buttons sorts all three grids, and ndisc remembers your choice. Year
+  order is newest first, then artist and title, with "No year" last. Years
+  follow on from each other. Each starts with its year, its number of
+  releases, and a faint line that ends at its last cover on that row. nplay
+  uses the same year labels. The list keeps its artist order, and bulk publish,
+  bulk unpublish and filing act on the same releases in either order.
+
+### Changed
+- **The two smaller grids show each release's source** instead of its medium:
+  the list's source dot, with its colour and partial fade, on a small dark
+  chip. Hover over a cover to see its source and which copies you have. The
+  large grid still says digital or physical.
+
+### Fixed
+- **Cover grids could stop loading more covers** after a filter or search
+  change, even if you kept scrolling. If a reset and a page load landed in one
+  update, the grid could stop checking whether you'd reached the bottom.
+
 ## 0.12.0 — 2026-12-01
 
 ### Added

@@ -888,7 +888,16 @@ each app declaring its own stack.
 - **Form** — squared 90° corners; filled boxes over outlines.
 - **Collapse-flanks layout** — a `Section` header click collapses a column to a
   2.5 rem `CollapsedStrip` sliver and hands its width to the neighbours via a
-  grid template. Shared across `ndisc` / `ntree` / `nsmpl` / `nplay`.
+  grid template. Shared across `ndisc` / `ntree` / `nsmpl`. **`nplay` has no
+  strips (0.4.0, 2026-12-02):** header buttons open and close its panels, and
+  closed ones take no width. A `Section` header click still closes one, and
+  the last open panel stays open.
+- **Year-ordered cover grids** (`ndisc` 0.13.0 and `nplay` 0.4.0, 2026-12-02) —
+  newest year first, then artist and title, with no year last. Years follow on
+  from each other instead of each starting a row. Above a year's first cover
+  are the year, its count in a `bg-fg/20` chip, and a `bg-fg/10` line that ends
+  at its last cover on that row. `YearCell.tsx` is vendored and **identical in
+  both apps**.
 - **Leaf / foliage vocabulary** — *leaf-dots* show present-vs-expected
   completeness (present = **full opacity**, missing = faint ~30%); *count
   badges* show track / disc counts (full-opacity fill).
@@ -901,7 +910,10 @@ each app declaring its own stack.
     token for neutral counts.)
   - **Source dots are flat, with no ring, outline, or centre mark**
     (`ndisc`, 2026-12-01). In a list row, the source dot is the same size as
-    the publish dot.
+    the publish dot. On artwork (`ndisc`'s two smaller cover grids), it sits
+    on a flat `bg-panel/85` chip so it reads on any cover. Don't fill the chip
+    with the source's colour: it can vanish into a cover, and can't show the
+    partial fade.
   - A **named source colours its dot with a theme-independent hex**
     (`lib/source.ts` seed or a user-assigned colour), which shows in every
     theme, mono included. Any other source, and no source at all, is
