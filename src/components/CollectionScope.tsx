@@ -184,6 +184,8 @@ export function CollectionScope({
   }
 
   const label = current ? current.name : "All releases";
+  const targetCollection = targets.find((c) => c.id === targetId) ?? null;
+  const canCreate = !busy && newName.trim() !== "";
   const rowCls = (active: boolean) =>
     cn(
       "group w-full flex items-center gap-2 px-3 py-1.5 text-left",
@@ -331,8 +333,8 @@ export function CollectionScope({
             {live.length === 0 && (
               <p className="px-3 py-1.5 text-muted leading-snug">
                 {retired.length > 0
-                  ? "No open collections — only retired ones."
-                  : "No collections yet. Every release is unfiled, which is fine."}
+                  ? "Every collection is retired. Show and restore one, or name a new one below."
+                  : "No collections yet. Name one below, then filter the list and file what it shows."}
               </p>
             )}
             {retired.length > 0 && (
@@ -377,68 +379,88 @@ export function CollectionScope({
             )}
           </div>
 
-          {/* File — acts on exactly the release list as shown. */}
-          <div className="border-t border-surface/70 px-3 py-2.5 space-y-2">
-            {listIds == null ? (
-              <p className="text-muted leading-snug">
-                Filing works on the release list — open Home, filter it, then file what it shows.
-              </p>
-            ) : (
-              <>
-                <div className="text-muted">
-                  The list shows{" "}
-                  <span className="font-mono text-fg">{listIds.length.toLocaleString()}</span>{" "}
-                  {listIds.length === 1 ? "release" : "releases"}
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <select
-                    value={targetId}
-                    onChange={(e) => setTarget(e.target.value ? Number(e.target.value) : "")}
-                    disabled={targets.length === 0 || busy}
-                    className="flex-1 min-w-0 rounded bg-surface px-2 py-1 text-fg outline-none
-                               focus:ring-1 focus:ring-digital/60 disabled:opacity-50"
-                    aria-label="Collection to file into"
-                  >
-                    {targets.length === 0 && <option value="">no other collection</option>}
-                    {targets.map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.name}
-                      </option>
-                    ))}
-                  </select>
-                  <button
-                    type="button"
-                    onClick={() => void onFile()}
-                    disabled={busy || targetId === "" || listIds.length === 0}
-                    title="File every release the list shows into this collection"
-                    className="inline-flex items-center gap-1 rounded bg-digital/15 text-digital
-                               px-2 py-1 hover:bg-digital/25 transition-colors disabled:opacity-40"
-                  >
-                    <FolderInput size={12} /> File
-                  </button>
-                </div>
-                {targets.length === 0 && current && (
-                  <p className="text-muted leading-snug">
-                    Filing goes into a collection you are not in. To put releases
-                    into “{current.name}”, switch to{" "}
-                    <span className="text-fg">All releases</span> above, filter
-                    the list, then come back here.
-                  </p>
-                )}
-                {current && (
-                  <button
-                    type="button"
-                    onClick={() => void onUnfile()}
-                    disabled={busy || listIds.length === 0}
-                    className="inline-flex items-center gap-1 text-muted hover:text-fg
-                               transition-colors disabled:opacity-40"
-                  >
-                    <FolderMinus size={12} /> Remove these from “{current.name}”
-                  </button>
-                )}
-              </>
-            )}
-          </div>
+          {/* File — acts on exactly the release list as shown. Not drawn until
+              there is a collection: with nowhere to file into, a greyed-out
+              picker and button only raise the question of what they do. */}
+          {live.length > 0 && (
+            <div className="border-t border-surface/70 px-3 py-2.5 space-y-2">
+              {listIds == null ? (
+                <p className="text-muted leading-snug">
+                  Filing works on the release list — open Home, filter it, then file what it shows.
+                </p>
+              ) : (
+                <>
+                  {targetCollection ? (
+                    <>
+                      <div className="text-muted">
+                        File the{" "}
+                        <span className="font-mono text-fg">{listIds.length.toLocaleString()}</span>{" "}
+                        {listIds.length === 1 ? "release" : "releases"} in the list into
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <select
+                          value={targetId}
+                          onChange={(e) => setTarget(Number(e.target.value))}
+                          disabled={busy}
+                          className="flex-1 min-w-0 rounded bg-surface px-2 py-1 text-fg outline-none
+                                     focus:ring-1 focus:ring-digital/60 disabled:opacity-50"
+                          aria-label="Collection to file into"
+                        >
+                          {targets.map((c) => (
+                            <option key={c.id} value={c.id}>
+                              {c.name}
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          type="button"
+                          onClick={() => void onFile()}
+                          disabled={busy || listIds.length === 0}
+                          title={
+                            listIds.length === 0
+                              ? "The list is empty — nothing to file"
+                              : `Add ${plural(listIds.length, "release")} to "${targetCollection.name}"${
+                                  targetCollection.locked
+                                    ? " — publishing is locked, so they won't publish until you unlock it"
+                                    : ""
+                                }`
+                          }
+                          className="inline-flex items-center gap-1 rounded bg-digital/15 text-digital
+                                     px-2 py-1 hover:bg-digital/25 transition-colors disabled:opacity-40"
+                        >
+                          <FolderInput size={12} /> File
+                        </button>
+                      </div>
+                    </>
+                  ) : (
+                    current && (
+                      <p className="text-muted leading-snug">
+                        Filing goes into a collection you are not in. To put releases
+                        into “{current.name}”, switch to{" "}
+                        <span className="text-fg">All releases</span> above, filter
+                        the list, then come back here.
+                      </p>
+                    )
+                  )}
+                  {current && (
+                    <button
+                      type="button"
+                      onClick={() => void onUnfile()}
+                      disabled={busy || listIds.length === 0}
+                      title={`Take every release in the list out of "${current.name}" — the releases themselves are not touched`}
+                      className="max-w-full inline-flex items-center gap-1 text-muted hover:text-fg
+                                 transition-colors disabled:opacity-40"
+                    >
+                      <FolderMinus size={12} className="shrink-0" />
+                      <span className="truncate">
+                        Remove {plural(listIds.length, "release")} from “{current.name}”
+                      </span>
+                    </button>
+                  )}
+                </>
+              )}
+            </div>
+          )}
 
           {/* New. */}
           <form
@@ -451,15 +473,26 @@ export function CollectionScope({
             <input
               value={newName}
               onChange={(e) => setNewName(e.target.value)}
-              placeholder="New collection…"
-              className="flex-1 min-w-0 rounded bg-surface px-2 py-1 text-fg placeholder:text-muted
-                         outline-none focus:ring-1 focus:ring-digital/60"
+              placeholder="name a new collection"
+              aria-label="Name for a new collection"
+              // A visible outline, unlike the app's other fields: in this menu
+              // a borderless one read as a label or a button.
+              className="flex-1 min-w-0 rounded-md bg-bg px-2 py-1 text-fg placeholder:text-muted
+                         border border-muted/50 hover:border-muted outline-none
+                         focus:border-digital cursor-text transition-colors"
             />
             <button
               type="submit"
-              disabled={busy || !newName.trim()}
-              title="Create — new collections start locked"
-              className={iconBtn}
+              disabled={!canCreate}
+              title={
+                newName.trim()
+                  ? `Create "${newName.trim()}" — it starts empty, with publishing locked`
+                  : "Type a name first"
+              }
+              className={cn(
+                iconBtn,
+                canCreate && "bg-digital/15 text-digital hover:bg-digital/25 hover:text-digital",
+              )}
             >
               <Plus size={14} />
             </button>
