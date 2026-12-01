@@ -150,6 +150,123 @@ a row back onto the disk.
 - Nothing here changes publishing: the event carries `cover_art_url`, so
   moving a local file is not a reason to mark a release stale.
 
+## Links a release can carry, and the ones it cannot (2026-12-01)
+
+**Why.** A release often has several addresses that mean different things —
+the Discogs entry, the Bandcamp album, the artist's or label's own page, and
+the store page where it was bought. ndisc has slots for most of these, but
+they were added one at a time and it is not obvious which is which, so the
+free one ends up holding whatever was pasted last.
+
+**What exists today**, with counts from the macOS catalogue (1,482 releases):
+
+| slot | kind | published | in use |
+|---|---|---|---|
+| `discogs_id` | integer | yes, `i discogs:release:<id>` | 99 |
+| `musicbrainz_release_id` | MBID | yes, `i musicbrainz:release:<mbid>` | **0** |
+| `source` | free URL | **yes**, in contract | 150 |
+| `labels.site_url` | free URL, per label | no | 8 of 43 labels |
+| `bandcamp_id` | text | **no — local only** | **0** |
+
+So there are five, not the two it feels like. Two are unused entirely.
+
+**The collision is in the UI, not the schema.** The link box takes "a Discogs
+release, MusicBrainz release or a store link (Bandcamp, Apple Music,
+Spotify)" and files a store link as the `source`. There is one `source`, so
+pasting an Apple album URL into a release whose `source` is its Bandcamp page
+silently replaces one with the other. Both are legitimate; only one fits.
+
+**A purchase link wants its own slot, and it should stay local.** It is
+provenance for the owner, not something a reader needs — and for a partial
+purchase, publishing a store URL as the release's `source` actively
+misdescribes it. `bandcamp_id` already carries the comment "local-only,
+purchase provenance" and is empty in every row, so generalising it into a
+purchase URL for any store costs nothing and keeps the frozen `release.v2`
+wire untouched. A new column would do as well; what matters is that it is not
+published and not `source`.
+
+**`labels.site_url` is the right home for an artist or label page**, and for a
+self-publishing artist those are the same page: the label *is* the artist's
+site. Recording it once per label beats repeating it per release. It is not
+published, which is probably right, but worth deciding deliberately rather
+than by omission.
+
+### Discogs masters
+
+**`discogs_id` must stay release-only, and the parser already enforces it** —
+`discogs.com/master/…` is rejected with "Not a Discogs release URL!", with a
+test, beside the same refusal for MusicBrainz release-groups.
+
+The reason is sharper than "wrong kind of link". **Master ids and release ids
+are separate namespaces of plain integers.** A master id stored in
+`discogs_id` publishes as `i discogs:release:<n>`, and `discogs.com/release/<n>`
+will very likely resolve to a real record that is not this one. A missing
+identifier is honest; a confidently wrong one is worse than nothing. Widening
+the `i` namespace to `discogs:master:` is not a local change either — the
+contract is frozen — and the per-release enrich reads track and disc counts,
+which a master does not have.
+
+**But the use case is real, and `source` already answers it.** Two shapes:
+
+- A digital-only release where Discogs holds a single entry. Discogs only
+  creates a master once there are several versions, so there is often no
+  master at all and the release id is both precise and the only option.
+- **A purchase that matches no listed version.** Where a master does exist,
+  the copy in hand may be a different digital encoding from any release under
+  it — the Apple purchase is AAC where Discogs lists "7 × File, MP3, 320
+  kbps". Discogs is then a valid and useful *source* for the record, while
+  being unable to identify the *pressing*. That is exactly when a master URL
+  in `source` is the honest entry: it points at where to look without
+  claiming a specific version, and `source` is published as a URL with no
+  namespace semantics, so nothing resolves it as an identifier.
+
+So the rule worth writing down: **`discogs_id` asserts this exact record;
+`source` merely points.** A master belongs in the second.
+
+**Still open.**
+
+- Whether the link box should offer a second shelf (purchase) rather than a
+  cleverer parser, and what it looks like beside the existing field.
+- Whether `labels.site_url` should be published, and under what tag.
+- The two unused slots. `musicbrainz_release_id` is a published identifier
+  going spare across the whole catalogue.
+
+## Valuing a collection: wantlists, for-sale, worth (not approached, 2026-12-01)
+
+**Why it is here.** Nothing in ndisc attaches value or intent to a release —
+it records what you have, not what you want, what you would sell, or what it
+is worth. Discogs puts all three on the same page (*Add to Collection*, *Add
+to Wantlist*, *Sell a copy*, with Have / Want / Last Sold / Low / Median /
+High), so the shape is familiar to anyone arriving from there. This entry
+exists so the question is on the record before the data model hardens further,
+not because the work is planned.
+
+**What it would touch, in rough order of weight.**
+
+- **A wantlist is not a release.** A wanted record has no files, no folder, no
+  cover on disk and nothing to publish — so it is either a release row with a
+  state that suppresses most of the app, or a separate table. The first
+  infects every count and filter in the catalogue; the second duplicates
+  artist/title/identifiers. Neither is obviously right, and picking wrong is
+  expensive later.
+- **For-sale and prices are market data with a date.** A single "worth" field
+  is wrong within a month. Anything useful is a series, or a cached figure
+  with a timestamp and a source — which is a different kind of data from
+  everything ndisc holds, all of which describes the record itself.
+- **Publishing.** The contract describes a *discography*. Whether a reader
+  should see that something is wanted or for sale is a question about what
+  these events are for, not a field to add. The safe default is that value and
+  intent stay local, as purchase provenance does.
+- **Collections already carry intent, partly.** A named, locked collection is
+  close to a wantlist that happens to hold releases you own. Whether a
+  wantlist is a collection with a flag is worth asking before building a
+  parallel mechanism.
+
+**Not decided, deliberately.** The point of recording it now is that the link
+work above and the cover root both became harder for having been settled one
+field at a time. If value and intent are ever wanted, they want designing as
+one thing.
+
 ## Review overlay: docs (R5)
 
 The overlay itself shipped in 0.8.0 (R1–R4: `src/lib/review.tsx`,
