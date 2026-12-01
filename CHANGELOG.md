@@ -23,6 +23,15 @@ wave; an app-only change bumps ndisc alone. See
 
 ## Unreleased
 
+### Fixed
+- **The Discogs CSV import no longer copies your Collection Notes into
+  release notes.** Release notes are published, but Collection Notes can hold
+  private details, such as what you paid or an order number. Sleeve condition
+  is still added. **Notes from earlier imports aren't changed, so check any
+  releases you imported from Discogs.** If you find private details, remove
+  them and publish the release again. That replaces the old version on relays
+  that accept the update, but other relays and people may still have a copy.
+
 ## 0.12.0 — 2026-12-01
 
 ### Added
