@@ -176,14 +176,14 @@ Spotify)" and files a store link as the `source`. There is one `source`, so
 pasting an Apple album URL into a release whose `source` is its Bandcamp page
 silently replaces one with the other. Both are legitimate; only one fits.
 
-**A purchase link wants its own slot, and it should stay local.** It is
-provenance for the owner, not something a reader needs — and for a partial
-purchase, publishing a store URL as the release's `source` actively
-misdescribes it. `bandcamp_id` already carries the comment "local-only,
-purchase provenance" and is empty in every row, so generalising it into a
-purchase URL for any store costs nothing and keeps the frozen `release.v2`
-wire untouched. A new column would do as well; what matters is that it is not
-published and not `source`.
+**The answer is several sources, not a private purchase link (the user,
+2026-12-01).** This replaces the earlier idea of a local-only purchase link.
+Private purchase details are a separate, future idea (see *Valuing a
+collection* below).
+Source links are other addresses for the same release. They're published so
+readers can see where else it appears. They don't say where a copy was
+bought or how much of it you have: those are the source name's job. Existing
+links stay where they are. See *Decided: one ID, several sources* below.
 
 **`labels.site_url` is the right home for an artist or label page**, and for a
 self-publishing artist those are the same page: the label *is* the artist's
@@ -206,27 +206,104 @@ the `i` namespace to `discogs:master:` is not a local change either — the
 contract is frozen — and the per-release enrich reads track and disc counts,
 which a master does not have.
 
-**But the use case is real, and `source` already answers it.** Two shapes:
+**But the use case is real, and a source link is the right place for it**
+(though the link box can't add a master yet, see below). Three shapes:
 
 - A digital-only release where Discogs holds a single entry. Discogs only
   creates a master once there are several versions, so there is often no
   master at all and the release id is both precise and the only option.
 - **A purchase that matches no listed version.** Where a master does exist,
-  the copy in hand may be a different digital encoding from any release under
-  it — the Apple purchase is AAC where Discogs lists "7 × File, MP3, 320
-  kbps". Discogs is then a valid and useful *source* for the record, while
-  being unable to identify the *pressing*. That is exactly when a master URL
-  in `source` is the honest entry: it points at where to look without
-  claiming a specific version, and `source` is published as a URL with no
-  namespace semantics, so nothing resolves it as an identifier.
+  the copy in hand may match no release under it. An example is a lossless
+  download of *Play Monotonous EP*, where master 3644829 lists only a 12" and
+  its test pressing. Discogs is then a valid and useful *source* for the
+  record, while being unable to identify the *pressing*. That is exactly when
+  a master URL in `source` is the honest entry: it points at where to look
+  without claiming a specific version, and `source` is published as a URL
+  with no namespace semantics, so nothing resolves it as an identifier.
+- **No master, and the only release is another format.** *43 Sunsets Remixes*
+  has one Discogs entry, release 4088623 ("7 × File, MP3, 320 kbps"), and no
+  master. Apple sells the same seven tracks as AAC. The release is worth
+  pointing at, but it isn't that copy. Pasting its link sets `discogs_id`,
+  because the link box can't save a release as a reference only.
 
 So the rule worth writing down: **`discogs_id` asserts this exact record;
 `source` merely points.** A master belongs in the second.
 
+### What the code does now (checked 2026-12-01, v0.12.0)
+
+- **There is no way to enter a master on the release card.** The link box is
+  the card's only way to add a link, and it rejects masters. A `source` can
+  still hold one that got there some other way. Adding a Discogs release
+  leaves that master in place, because `is_catalogue_source` doesn't
+  recognise masters.
+- **Some existing ids don't follow the exact-record rule.** Some digital
+  releases have the `discogs_id` of a vinyl or CD version, and ndisc can't
+  tell which. Fix them one at a time, when you come across them. Don't clear
+  existing ids in bulk.
+- **The Discogs API doesn't return the Apple Music link.** A Discogs page can
+  show an Apple Music player, but its link wasn't in the API responses for
+  release 4088623 or master 3644829. Enrich can't fill it in from there, so
+  for now it has to be pasted.
+- **Links that are already set are mostly kept.** A Discogs or MusicBrainz
+  link never replaces a store link, and Refresh fills `source` from the file
+  tags only when it's empty. Only a store link always replaces what's there.
+
+### Decided: one ID, several sources (the user, 2026-12-01; not built)
+
+**An ID is an ID; sources are sources, plural.**
+
+- **`discogs_id` still means this exact release.** Nothing about it changes.
+- **The closest match is a source.** If there's no exact release, leave the
+  ID empty and add the master as a source. If there's no master either, add
+  the closest release as a source, without setting the ID.
+- **A release can have several sources, in the order you prefer.** An example
+  is its Bandcamp and Apple Music pages, then its Discogs master. Discogs has
+  the most detail, but not every release is on it.
+- **Up to five sources.** More would be clutter. The Discogs and MusicBrainz
+  IDs don't count towards the five.
+- **Each is labelled with its site name**, such as Bandcamp or Apple Music. A
+  Discogs master is labelled "Discogs master", so it isn't mistaken for the
+  exact release. The label comes from the link, so it isn't saved or
+  published.
+- **All of them are published**, so readers can show them.
+- **Nothing moves.** Today's `source` becomes the first in the list, so
+  nothing published changes until you add or reorder links.
+
+**Storage (suggested).** Keep `releases.source` as the first link, and put
+any others in a new table (`release_id`, `url`, `position`). There's nothing
+to migrate and no release goes stale. Merging two releases must combine
+their links, without duplicates.
+
+**The link box (suggested).** It adds a link instead of replacing one, and
+the card lists them so you can reorder or remove them. It doesn't add the
+same link twice. When there are already five, it says so and doesn't replace
+any. Merging two releases can go over five, so it must ask which to keep. A
+master is always a
+source, saved as `https://www.discogs.com/master/<id>`. For a Discogs
+release link, it asks whether it's the **exact release** (sets the ID) or
+**reference only** (adds a source). MusicBrainz could work the same way, with
+release groups in place of masters.
+
+**The contract.** `release.v2` has a single optional `source` and doesn't
+mark it repeatable. Allowing up to five looks like an additive change, not a
+v3: rule 3 of `changePolicy` allows "strictly more permissive constraints,
+where every earlier emitter stays valid". nview and the glmps sites read the
+first `source` tag, so until they're updated, they show the preferred link.
+It's still a coordinated wave: amend and re-pin the contract, then re-vendor
+it and update the readers.
+
+Settle one conflict first: the JSON lets new optional tags be added without
+a v3, but `schema/README.md` says adding any non-slug tag needs one.
+
+**The readers.** nview and the glmps sites need to show the whole list. They
+also hide any `discogs.com` source when the release has a Discogs ID, which
+would hide a master. They should hide only the link that repeats the ID.
+They colour the release by its first source link too, so reordering links
+can change its colour.
+
 **Still open.**
 
-- Whether the link box should offer a second shelf (purchase) rather than a
-  cleverer parser, and what it looks like beside the existing field.
+- How the list of sources looks on the card.
 - Whether `labels.site_url` should be published, and under what tag.
 - The two unused slots. `musicbrainz_release_id` is a published identifier
   going spare across the whole catalogue.
@@ -255,12 +332,58 @@ not because the work is planned.
   everything ndisc holds, all of which describes the record itself.
 - **Publishing.** The contract describes a *discography*. Whether a reader
   should see that something is wanted or for sale is a question about what
-  these events are for, not a field to add. The safe default is that value and
-  intent stay local, as purchase provenance does.
+  these events are for, not a field to add. Value is settled: it's never
+  published (see the direction below). Intent, such as a wantlist, stays
+  local unless that's decided separately.
 - **Collections already carry intent, partly.** A named, locked collection is
   close to a wantlist that happens to hold releases you own. Whether a
   wantlist is a collection with a flag is worth asking before building a
   parallel mechanism.
+
+**Direction: a local record, shared only by choice (the user, 2026-12-01;
+future scope).** ndisc's discography is a local database, and accounting in
+it is there to help the user: what they paid, when, where, and in which
+currency, plus estimates of what it's worth now. They could compare those
+with other sources, mark releases to come back to, and update the estimates.
+
+- **ndisc never publishes accounting details**, meaning anything tied to
+  value. That includes prices, estimates, and totals. Publishing a release
+  stays as it is today.
+- **ndisc isn't a marketplace or a network.** Buying and selling, between
+  people or businesses, is Discogs' business and out of scope. ndisc has no
+  user accounts and doesn't collect data about its users. A wantlist or
+  for-sale mark would only be the user's own note.
+- **Sharing is the user's choice.** For example, they could have a website
+  that shows their published discography beside the value details they
+  choose. ndisc would make that possible without publishing the details
+  itself. The suggested way is a file the user exports, with only the fields
+  they pick, encrypted if they want. What happens to it after that is up to
+  them. ndisc can't stop anyone taking a screenshot either.
+- **Locked by default, with a warning: both, not one.** Accounting details
+  start locked, like a new collection. Unlocking them shows a warning, and so
+  does each export, as publishing does now. The warning says exactly what
+  will be included. Unlocking only allows an export; it never allows
+  publishing.
+- **Never names, addresses, or anything else that identifies someone.** There
+  are no fields for them. Fields for receipts, invoice codes, or purchase IDs
+  may or may not be added. An order number can lead back to the buyer
+  through the store, so leave them out unless there's a clear need. If
+  they're ever added, they're never exported. One exists already:
+  `bandcamp_id`, for a Bandcamp order or receipt id. It's local and not
+  published. Decide whether to keep it before adding any others.
+- **Store accounting separately.** Keep it apart from the fields that get
+  published. Code that builds public events must have no way to read it, and
+  tests should check that. A full backup includes it, so a backup needs the
+  same care as the database. No other export includes it unless the user
+  picks those fields.
+- **Every amount needs a currency and a date.** Keep what was paid apart from
+  estimates, note where each estimate came from, and don't overwrite the
+  original amount when converting it.
+- **Notes are still public.** Release notes are published, so they're no
+  place for receipts, order details, or prices. Their tooltips say they're
+  published, but separate storage can't stop someone typing those in. No
+  import may copy private notes into them. The Discogs CSV import leaves out
+  **Collection Notes** for this reason (`discogs_csv_notes`).
 
 **Not decided, deliberately.** The point of recording it now is that the link
 work above and the cover root both became harder for having been settled one

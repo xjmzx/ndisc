@@ -1606,9 +1606,8 @@ fn set_release_country(
     Ok(())
 }
 
-// Notes are free-form and may be multi-line (the CSV import joins a sleeve
-// condition + collection notes with '\n'); normalize_field only trims the ends,
-// so interior newlines survive. Notes ARE published — they are the kind:31237
+// Notes are free-form and may be multi-line; normalize_field only trims the
+// ends, so interior newlines survive. Notes ARE published — they are the kind:31237
 // event content (see release_event) — so editing them marks the release stale.
 #[tauri::command]
 fn set_release_notes(
@@ -14470,6 +14469,37 @@ fn scan_discogs_csv(path: String) -> Result<ScanDiscogsReport, String> {
     Ok(report)
 }
 
+/// The release notes for one row of a Discogs collection CSV: its sleeve
+/// condition, which has no column of its own.
+///
+/// Never "Collection Notes". Release notes are published, and people keep
+/// private details there, such as what they paid or an order number.
+fn discogs_csv_notes(row: &HashMap<String, String>) -> Option<String> {
+    nonempty(row.get("Collection Sleeve Condition").map(String::as_str).unwrap_or(""))
+        .map(|s| format!("Sleeve: {s}"))
+}
+
+#[cfg(test)]
+mod discogs_csv_notes_tests {
+    use super::*;
+
+    fn notes(cells: &[(&str, &str)]) -> Option<String> {
+        let row = cells.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        discogs_csv_notes(&row)
+    }
+
+    #[test]
+    fn collection_notes_never_reach_the_published_notes() {
+        let private = ("Collection Notes", "Paid 12.50 GBP, order 4471");
+        assert_eq!(notes(&[private]), None);
+        assert_eq!(notes(&[private, ("Collection Sleeve Condition", "  ")]), None);
+        assert_eq!(
+            notes(&[private, ("Collection Sleeve Condition", "Near Mint (NM or M-)")]).as_deref(),
+            Some("Sleeve: Near Mint (NM or M-)"),
+        );
+    }
+}
+
 #[tauri::command]
 fn import_discogs_csv(
     app: tauri::AppHandle,
@@ -14513,10 +14543,6 @@ fn import_discogs_csv(
             .and_then(|s| s.trim().parse::<i64>().ok());
         let media_cond =
             nonempty(row.get("Collection Media Condition").map(String::as_str).unwrap_or(""));
-        let sleeve_cond =
-            nonempty(row.get("Collection Sleeve Condition").map(String::as_str).unwrap_or(""));
-        let user_notes =
-            nonempty(row.get("Collection Notes").map(String::as_str).unwrap_or(""));
         let country = nonempty(row.get("Country").map(String::as_str).unwrap_or(""));
 
         // Discogs guarantees artist+title, but defend against bad rows.
@@ -14525,12 +14551,7 @@ fn import_discogs_csv(
             continue;
         };
 
-        // Sleeve condition has no native column; fold into notes when present.
-        let notes = match (sleeve_cond, user_notes) {
-            (Some(s), Some(n)) => Some(format!("Sleeve: {}\n{}", s, n)),
-            (Some(s), None) => Some(format!("Sleeve: {}", s)),
-            (None, n) => n,
-        };
+        let notes = discogs_csv_notes(row);
 
         let _ = app.emit(
             "import:progress",
