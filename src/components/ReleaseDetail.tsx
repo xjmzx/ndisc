@@ -58,7 +58,9 @@ import {
   setCoverArtUrl,
   setReleaseNotes,
   setReleaseCatalogNumber,
+  removeReleaseSource,
   setReleaseLink,
+  type ReleaseLinkState,
   setReleaseDiscTotal,
   setReleaseCategory,
   setReleaseCountry,
@@ -89,8 +91,10 @@ import {
   sourceIsPartial,
   ownedMedia,
   setSourceMeta,
+  sourceRepeatsId,
 } from "../lib/source";
 import { useSourceMetaVersion } from "../hooks/useSourceMeta";
+import { LinkBox } from "./LinkBox";
 import { Dot } from "./SourceDot";
 
 const TYPE_OPTIONS = [
@@ -726,12 +730,29 @@ export function ReleaseDetail({
     applyEdit({ discTotal: next });
   }
 
-  // The one link box: Discogs release → discogs id, MusicBrainz release → MBID,
-  // Bandcamp album/track → source. Sorted backend-side (set_release_link); a
-  // link of any other kind rejects and EditableText shows why inline.
+  // The one link box: a release link sets an id, anything else becomes the
+  // source. Sorted backend-side (set_release_link); LinkBox shows a source
+  // before it's saved, and why a link was refused.
   async function onChangeLink(v: string | null) {
     if (!release.id) return;
-    const next = await setReleaseLink(release.id, v ?? "");
+    applyLinkState(await setReleaseLink(release.id, v ?? ""));
+  }
+
+  async function onRemoveSource() {
+    if (!release.id || !release.source) return;
+    const yes = await ask(`Remove this source?\n\n${release.source}`, {
+      title: "Remove source",
+      kind: "warning",
+    });
+    if (!yes) return;
+    try {
+      applyLinkState(await removeReleaseSource(release.id));
+    } catch (e) {
+      setLatestOp({ kind: "error", text: String(e) });
+    }
+  }
+
+  function applyLinkState(next: ReleaseLinkState) {
     const unchanged =
       next.discogsId === (release.discogsId ?? null) &&
       next.musicbrainzReleaseId === (release.musicbrainzReleaseId ?? null) &&
@@ -847,7 +868,19 @@ export function ReleaseDetail({
                   onChange={onChangePaired}
                 />
               ) : (
-                <NaRow key={label} label={label} value={toDisplay(value)} />
+                <NaRow
+                  key={label}
+                  label={label}
+                  value={toDisplay(value)}
+                  onRemove={
+                    label === "source" &&
+                    release.id != null &&
+                    !!release.source?.trim() &&
+                    !sourceRepeatsId(release)
+                      ? onRemoveSource
+                      : undefined
+                  }
+                />
               ),
             )}
             {(release.trackCount != null || release.trackTotal != null) && (
@@ -1053,22 +1086,19 @@ export function ReleaseDetail({
           placeholder="country"
           width="w-32"
         />
-        {/* Link box — takes a Discogs release, MusicBrainz release or a
-            store link (Bandcamp, Apple Music, Spotify) and files it in the
-            right field (a store link becomes the source). Shows the Discogs id, else the
-            MusicBrainz id. Paired with the per-release Discogs enrich. */}
-        <div className="inline-flex items-center gap-1.5">
-          <EditableText
-            value={
-              release.discogsId != null
-                ? String(release.discogsId)
-                : (release.musicbrainzReleaseId ?? null)
-            }
-            onChange={onChangeLink}
-            ariaLabel="release link"
-            placeholder="discogs · mb · store"
-            width="w-28"
-          />
+        {/* Link box — a release link sets the id shown (Discogs, else
+            MusicBrainz); a master, release group or release page becomes the
+            source. Paired with the per-release Discogs enrich. */}
+        <LinkBox
+          key={`link-${release.id ?? "new"}`}
+          releaseId={release.id ?? null}
+          value={
+            release.discogsId != null
+              ? String(release.discogsId)
+              : (release.musicbrainzReleaseId ?? null)
+          }
+          onSave={onChangeLink}
+        >
           {release.discogsId != null && (
             <button
               type="button"
@@ -1085,7 +1115,7 @@ export function ReleaseDetail({
               enrich
             </button>
           )}
-        </div>
+        </LinkBox>
         {/* Local folder link — completeness is keyed on file_path, so attaching
             a folder you own the files for (Bandcamp download, ripped CD) turns a
             Discogs/object-only release into a present-vs-total reading. Edit
@@ -1370,20 +1400,31 @@ function toDisplay(v: unknown): string | null {
   return s.length === 0 ? null : s;
 }
 
-function NaRow({ label, value }: { label: string; value: string | null }) {
+function NaRow({
+  label,
+  value,
+  onRemove,
+}: {
+  label: string;
+  value: string | null;
+  onRemove?: () => void;
+}) {
   const isUrl =
     value !== null &&
     (value.startsWith("http://") || value.startsWith("https://"));
   return (
     <>
       <dt className="text-muted">{label}</dt>
-      <dd className="text-fg/90 min-w-0" title={value ?? undefined}>
+      <dd
+        className={cn("text-fg/90 min-w-0", onRemove && "flex items-center gap-1.5")}
+        title={value ?? undefined}
+      >
         {value === null ? (
           <span className="italic text-muted/40">n/a</span>
         ) : isUrl ? (
           <button
             onClick={() => openUrl(value)}
-            className="inline-flex items-center gap-1 max-w-full
+            className="inline-flex items-center gap-1 max-w-full min-w-3
                        text-mauve hover:text-accent hover:underline
                        transition-colors text-left"
           >
@@ -1392,6 +1433,17 @@ function NaRow({ label, value }: { label: string; value: string | null }) {
           </button>
         ) : (
           <span className="block truncate select-text">{value}</span>
+        )}
+        {onRemove && (
+          <button
+            type="button"
+            onClick={onRemove}
+            title={`Remove this ${label}`}
+            aria-label={`Remove this ${label}`}
+            className="shrink-0 text-muted hover:text-alert transition-colors"
+          >
+            <X size={12} />
+          </button>
         )}
       </dd>
     </>

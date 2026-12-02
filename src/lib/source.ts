@@ -340,6 +340,21 @@ export function sourceSummary(r: Release): { have: string; source: string } {
   };
 }
 
+// True when the source link only repeats the release's own id, which ndisc
+// fills in itself. That isn't a real source, so there's nothing to remove.
+// Mirrors `source_repeats_id` in the backend, which has the final say.
+export function sourceRepeatsId(r: Release): boolean {
+  const src = (r.source ?? "").trim();
+  const discogs = src.match(
+    /^https?:\/\/(?:www\.)?discogs\.com\/(?:[^/?#]+\/)*release\/(\d+)/i,
+  );
+  if (discogs) return r.discogsId != null && Number(discogs[1]) === r.discogsId;
+  const mb = src.match(
+    /^https?:\/\/(?:[^/?#]+\.)?musicbrainz\.org\/release\/([0-9a-f-]{36})/i,
+  );
+  return !!mb && mb[1].toLowerCase() === r.musicbrainzReleaseId;
+}
+
 export function isHttpUrl(s: string | null | undefined): boolean {
   return !!s && (s.startsWith("http://") || s.startsWith("https://"));
 }
