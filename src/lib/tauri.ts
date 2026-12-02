@@ -408,11 +408,11 @@ export async function setReleaseCatalogNumber(
 // Set/clear a release's Discogs id from free text (bare integer or a
 // discogs.com/release/… URL). Returns the parsed id (null when cleared);
 // rejects unparseable input. Also keeps the `source` URL coherent.
-// The release pane's one link box: a Discogs release, a MusicBrainz release or
-// a store link — Bandcamp album/track, Apple Music or Spotify album (or a bare
-// Discogs id / MBID). The backend sorts
-// it into discogs_id, musicbrainz_release_id or source and returns the new
-// state; anything else rejects with a message saying what was expected.
+// The release pane's one link box: a Discogs or MusicBrainz release (or a bare
+// id), a Discogs master or MusicBrainz release group, or a release page on any
+// https site. The backend sorts it into discogs_id, musicbrainz_release_id or
+// source and returns the new state; anything else rejects with a message. A
+// master or release group also rejects when there's already a real source.
 // Empty clears the id the box shows (Discogs first, else MusicBrainz).
 export interface ReleaseLinkState {
   discogsId: number | null;
@@ -425,6 +425,33 @@ export async function setReleaseLink(
   value: string,
 ): Promise<ReleaseLinkState> {
   return invoke<ReleaseLinkState>("set_release_link", { releaseId, value });
+}
+
+// What saving a source link would do: the cleaned link (exactly what is saved
+// and published), its site's name, the real source it replaces, and whether
+// it's already the source.
+export interface SourcePreview {
+  url: string;
+  site: string;
+  replaces: string | null;
+  unchanged: boolean;
+}
+
+// Check the link box's text without saving. Null means it sets or clears an
+// id, which needs no preview. Rejects as `setReleaseLink` would. Pass a null
+// id for a release that hasn't been added yet.
+export async function checkReleaseLink(
+  releaseId: number | null,
+  value: string,
+): Promise<SourcePreview | null> {
+  return invoke<SourcePreview | null>("check_release_link", { releaseId, value });
+}
+
+// Remove the source. The release's own id link takes its place, if it has one.
+export async function removeReleaseSource(
+  releaseId: number,
+): Promise<ReleaseLinkState> {
+  return invoke<ReleaseLinkState>("remove_release_source", { releaseId });
 }
 
 export async function setReleaseDiscogsId(

@@ -23,6 +23,26 @@ wave; an app-only change bumps ndisc alone. See
 
 ## Unreleased
 
+### Added
+- **Save a Discogs master or MusicBrainz release group as a source**, when
+  there's no exact release to link to. It's never saved as an ID, and never
+  replaces a real source. A link that only repeats the release's own ID isn't
+  a real source, so it can be replaced. nview and the glmps sites hide a
+  Discogs master when the release also has a Discogs ID.
+- **Use a release page on any https site as a source.** The link box removes
+  tracking codes, and refuses home pages, short links, and links that look
+  private, such as orders, downloads, and accounts. It can't catch every
+  private link, so check each one before you save it.
+- **See a source before it's saved.** Sources are published, so the link box
+  and the Add Release form show the exact link first. The link box also shows
+  any source it would replace.
+- **Remove a source** with the × beside it on the release card. If the release
+  has an ID, the ID's link takes its place.
+
+### Changed
+- **A link to a different Discogs or MusicBrainz release now counts as a real
+  source.** Setting or clearing an ID no longer replaces it.
+
 ## 0.13.0 — 2026-12-02
 
 ### Added

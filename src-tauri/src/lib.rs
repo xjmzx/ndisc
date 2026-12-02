@@ -658,6 +658,7 @@ fn rename_legacy_musicbrainz_column(conn: &Connection) -> Result<(), String> {
 
 mod blossom;
 mod apple_import;
+mod source_links;
 
 #[cfg(test)]
 mod master_key;
@@ -2100,8 +2101,13 @@ fn set_release_discogs_id(
 // to the right field, so the pane needs no extra boxes:
 //   Discogs release      → discogs_id               (`i` discogs:release:<id>)
 //   MusicBrainz release  → musicbrainz_release_id   (`i` musicbrainz:release:<mbid>)
-//   Store album link     → source                   (`source`)
-//     (Bandcamp album/track, Apple Music album, Spotify album)
+//   Release page         → source                   (`source`)
+//     (Bandcamp album/track, Apple Music album, Spotify album, or a page on
+//     any other https site that passes source_links)
+//   Discogs master or MusicBrainz release group
+//                        → source, only if there's no real one yet
+// A master is never an id: master and release ids are separate sets of
+// numbers, so one saved as `discogs_id` would name some other release.
 // Anything else is rejected with a message saying what was expected, and
 // nothing is written.
 
@@ -2110,9 +2116,12 @@ enum LinkInput {
     Clear,
     Discogs(i64),
     MusicBrainz(String),
-    // A store page for the release (Bandcamp, Apple Music, Spotify), already
-    // cleaned to its canonical form. Becomes the source.
+    // A page for the release (a store, a label's site), already cleaned to its
+    // canonical form. Becomes the source.
     Store(String),
+    // A Discogs master or MusicBrainz release group: it points at the release
+    // without saying which version. Becomes the source only if there isn't one.
+    Reference(String),
 }
 
 // Kept short: the message sits inline beside the box in the release pane.
@@ -2195,7 +2204,12 @@ fn parse_link_input(raw: &str) -> Result<LinkInput, String> {
                 return Ok(LinkInput::Discogs(id));
             }
         }
-        return Err("Not a Discogs release URL!".into());
+        if let Some(i) = segs.iter().position(|s| s.eq_ignore_ascii_case("master")) {
+            if let Some(id) = segs.get(i + 1).and_then(|s| leading_digits(s)) {
+                return Ok(LinkInput::Reference(format!("https://www.discogs.com/master/{id}")));
+            }
+        }
+        return Err("Not a Discogs release or master URL!".into());
     }
     if on("musicbrainz.org") {
         match segs.first().map(|s| s.to_ascii_lowercase()).as_deref() {
@@ -2204,9 +2218,16 @@ fn parse_link_input(raw: &str) -> Result<LinkInput, String> {
                     return Ok(LinkInput::MusicBrainz(m));
                 }
             }
+            Some("release-group") => {
+                if let Some(m) = segs.get(1).map(|s| s.to_ascii_lowercase()).filter(|m| is_mbid(m)) {
+                    return Ok(LinkInput::Reference(format!(
+                        "https://musicbrainz.org/release-group/{m}"
+                    )));
+                }
+            }
             _ => {}
         }
-        return Err("Not a MB release URL!".into());
+        return Err("Not a MB release or release group URL!".into());
     }
     if host.ends_with(".bandcamp.com") {
         if let (Some(kind), Some(slug)) = (segs.first(), segs.get(1)) {
@@ -2249,7 +2270,12 @@ fn parse_link_input(raw: &str) -> Result<LinkInput, String> {
     if host == "spotify.link" || host == "spoti.fi" {
         return Err("Use the full Spotify album URL!".into());
     }
-    Err(LINK_EXPECTED.to_string())
+    // The rest of a site with its own rules above (a Bandcamp download page, an
+    // Apple account page) isn't a release page, so it can't come in as one.
+    if ["bandcamp.com", "discogs.com", "apple.com", "spotify.com"].iter().any(|d| on(d)) {
+        return Err(LINK_EXPECTED.to_string());
+    }
+    source_links::clean_page_url(t).map(LinkInput::Store)
 }
 
 // A Spotify id: 22 base-62 characters.
@@ -2280,12 +2306,7 @@ fn is_discogs_release_url(s: &str) -> bool {
         && path.split('/').any(|seg| seg.eq_ignore_ascii_case("release"))
 }
 
-// A source ndisc filled in itself from a catalogue id (so it may replace it).
-fn is_catalogue_source(s: &str) -> bool {
-    is_discogs_release_url(s) || s.contains("musicbrainz.org/release/")
-}
-
-#[derive(Debug, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct LinkState {
     discogs_id: Option<i64>,
@@ -2293,55 +2314,178 @@ struct LinkState {
     source: Option<String>,
 }
 
+impl LinkState {
+    // True when the source only repeats this release's own id, as ndisc fills
+    // it in. That isn't a real source, so a real one may replace it. A link to
+    // any other Discogs or MusicBrainz release is real: it's a reference.
+    fn source_repeats_id(&self) -> bool {
+        let Some(src) = self.source.as_deref().filter(|s| s.starts_with("http")) else {
+            return false;
+        };
+        match parse_link_input(src) {
+            Ok(LinkInput::Discogs(id)) => self.discogs_id == Some(id),
+            Ok(LinkInput::MusicBrainz(m)) => {
+                self.musicbrainz_release_id.as_deref() == Some(m.as_str())
+            }
+            _ => false,
+        }
+    }
+
+    fn has_real_source(&self) -> bool {
+        self.source.as_deref().is_some_and(|s| !s.trim().is_empty()) && !self.source_repeats_id()
+    }
+
+    // The link ndisc fills in when there's no real source: the release's own
+    // id, Discogs first.
+    fn link_from_ids(&self) -> Option<String> {
+        self.discogs_id
+            .map(discogs_release_url)
+            .or_else(|| self.musicbrainz_release_id.as_deref().map(musicbrainz_release_url))
+    }
+}
+
 // Pure routing: the current state + one parsed input → the new state.
-// Source rules: a store link (Bandcamp, Apple Music, Spotify) always becomes
-// the source, replacing whatever was there. A catalogue link
-// fills the source only when it's empty or was itself filled from a catalogue
-// id — a Discogs link wins over a MusicBrainz one; a source the user set
-// (Bandcamp, a store page) is never replaced by one. Clearing removes the id
-// the box shows (Discogs first, else MusicBrainz) and any source built from it.
-fn route_link(cur: &LinkState, input: LinkInput) -> LinkState {
-    let mut next = LinkState {
-        discogs_id: cur.discogs_id,
-        musicbrainz_release_id: cur.musicbrainz_release_id.clone(),
-        source: cur.source.clone(),
-    };
-    let src = cur.source.as_deref().map(str::trim).unwrap_or("");
-    let src_empty = src.is_empty();
+// Source rules: a release page always becomes the source, replacing whatever
+// was there (the link box shows what it replaces first). A reference never
+// replaces a real source. With no real source, the source is the release's own
+// id as a link, Discogs before MusicBrainz, so setting or clearing an id
+// updates it. Clearing removes the id the box shows (Discogs first, else
+// MusicBrainz).
+fn route_link(cur: &LinkState, input: LinkInput) -> Result<LinkState, String> {
+    let mut next = cur.clone();
     match input {
-        LinkInput::Discogs(id) => {
-            next.discogs_id = Some(id);
-            if src_empty || is_catalogue_source(src) {
-                next.source = Some(discogs_release_url(id));
-            }
-        }
-        LinkInput::MusicBrainz(m) => {
-            if src_empty || src.contains("musicbrainz.org/release/") {
-                next.source = Some(musicbrainz_release_url(&m));
-            }
-            next.musicbrainz_release_id = Some(m);
-        }
+        LinkInput::Discogs(id) => next.discogs_id = Some(id),
+        LinkInput::MusicBrainz(m) => next.musicbrainz_release_id = Some(m),
         LinkInput::Store(url) => {
             next.source = Some(url);
+            return Ok(next);
+        }
+        LinkInput::Reference(url) => {
+            if cur.has_real_source() && cur.source.as_deref() != Some(url.as_str()) {
+                return Err("This release already has a source, so it was kept!".into());
+            }
+            next.source = Some(url);
+            return Ok(next);
         }
         LinkInput::Clear => {
             if cur.discogs_id.is_some() {
                 next.discogs_id = None;
-                if is_discogs_release_url(src) {
-                    next.source = cur.musicbrainz_release_id.as_deref().map(musicbrainz_release_url);
-                }
             } else if cur.musicbrainz_release_id.is_some() {
                 next.musicbrainz_release_id = None;
-                if src.contains("musicbrainz.org/release/") {
-                    next.source = None;
-                }
+            } else {
+                return Ok(next);
             }
         }
+    }
+    if !cur.has_real_source() {
+        next.source = next.link_from_ids();
+    }
+    Ok(next)
+}
+
+// Remove a real source. What's left is the release's own id as a link, if it
+// has one. A source that only repeats the id isn't a real one, so it stays.
+fn without_source(cur: &LinkState) -> LinkState {
+    let mut next = cur.clone();
+    if cur.has_real_source() {
+        next.source = next.link_from_ids();
     }
     next
 }
 
-// Set a release's Discogs / MusicBrainz / Bandcamp link from the one link box.
+fn read_link_state(conn: &Connection, release_id: i64) -> Result<LinkState, String> {
+    conn.query_row(
+        "SELECT discogs_id, musicbrainz_release_id, source FROM releases WHERE id = ?1",
+        params![release_id],
+        |r| {
+            Ok(LinkState {
+                discogs_id: r.get(0)?,
+                musicbrainz_release_id: r.get(1)?,
+                source: r.get(2)?,
+            })
+        },
+    )
+    .map_err(|e| e.to_string())
+}
+
+// Save a changed link state. All three fields are published (`i` tags +
+// `source`), so a change marks the release stale; no change writes nothing.
+fn write_link_state(
+    conn: &Connection,
+    release_id: i64,
+    cur: &LinkState,
+    next: &LinkState,
+) -> Result<(), String> {
+    if next == cur {
+        return Ok(());
+    }
+    conn.execute(
+        "UPDATE releases
+         SET discogs_id = ?1, musicbrainz_release_id = ?2, source = ?3,
+             updated_at = strftime('%s','now')
+         WHERE id = ?4",
+        params![next.discogs_id, next.musicbrainz_release_id, next.source, release_id],
+    )
+    .map_err(|e| e.to_string())?;
+    mark_unpublished(conn, release_id)
+}
+
+// What saving a source link would do. None from `check_release_link` means the
+// input sets or clears an id, which needs no look first.
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SourcePreview {
+    // The cleaned link: exactly what is saved and published.
+    url: String,
+    site: String,
+    // The real source it would replace, if any.
+    replaces: Option<String>,
+    // Already the source, so saving would change nothing.
+    unchanged: bool,
+}
+
+fn preview_link(cur: &LinkState, value: &str) -> Result<Option<SourcePreview>, String> {
+    let input = parse_link_input(value)?;
+    let url = match &input {
+        LinkInput::Store(url) | LinkInput::Reference(url) => url.clone(),
+        _ => return Ok(None),
+    };
+    let next = route_link(cur, input)?;
+    let unchanged = next == *cur;
+    Ok(Some(SourcePreview {
+        site: source_links::site_name(&url),
+        replaces: cur.source.clone().filter(|_| !unchanged && cur.has_real_source()),
+        unchanged,
+        url,
+    }))
+}
+
+// Check what's in the link box, saving nothing. `release_id` is None for a
+// release that hasn't been added yet.
+#[tauri::command]
+fn check_release_link(
+    app: tauri::AppHandle,
+    release_id: Option<i64>,
+    value: String,
+) -> Result<Option<SourcePreview>, String> {
+    let cur = match release_id {
+        Some(id) => read_link_state(&open(&app)?, id)?,
+        None => LinkState { discogs_id: None, musicbrainz_release_id: None, source: None },
+    };
+    preview_link(&cur, &value)
+}
+
+// Remove a release's source (see `without_source`).
+#[tauri::command]
+fn remove_release_source(app: tauri::AppHandle, release_id: i64) -> Result<LinkState, String> {
+    let conn = open(&app)?;
+    let cur = read_link_state(&conn, release_id)?;
+    let next = without_source(&cur);
+    write_link_state(&conn, release_id, &cur, &next)?;
+    Ok(next)
+}
+
+// Set a release's id or source from the one link box.
 // Returns the new state so the pane can update without a reload.
 #[tauri::command]
 fn set_release_link(
@@ -2351,32 +2495,9 @@ fn set_release_link(
 ) -> Result<LinkState, String> {
     let input = parse_link_input(&value)?;
     let conn = open(&app)?;
-    let cur = conn
-        .query_row(
-            "SELECT discogs_id, musicbrainz_release_id, source FROM releases WHERE id = ?1",
-            params![release_id],
-            |r| {
-                Ok(LinkState {
-                    discogs_id: r.get(0)?,
-                    musicbrainz_release_id: r.get(1)?,
-                    source: r.get(2)?,
-                })
-            },
-        )
-        .map_err(|e| e.to_string())?;
-    let next = route_link(&cur, input);
-    if next != cur {
-        conn.execute(
-            "UPDATE releases
-             SET discogs_id = ?1, musicbrainz_release_id = ?2, source = ?3,
-                 updated_at = strftime('%s','now')
-             WHERE id = ?4",
-            params![next.discogs_id, next.musicbrainz_release_id, next.source, release_id],
-        )
-        .map_err(|e| e.to_string())?;
-        // All three are published (`i` tags + `source`) — mark stale.
-        mark_unpublished(&conn, release_id)?;
-    }
+    let cur = read_link_state(&conn, release_id)?;
+    let next = route_link(&cur, input)?;
+    write_link_state(&conn, release_id, &cur, &next)?;
     Ok(next)
 }
 
@@ -16132,6 +16253,8 @@ pub fn run() {
             set_release_catalog_number,
             set_release_discogs_id,
             set_release_link,
+            check_release_link,
+            remove_release_source,
             set_release_disc_total,
             preview_release_tags,
             write_release_tags,
@@ -18330,7 +18453,9 @@ mod enrich_missing_selection {
 
 #[cfg(test)]
 mod release_link_box {
-    use super::{parse_link_input, route_link, LinkInput, LinkState};
+    use super::{
+        parse_link_input, preview_link, without_source, LinkInput, LinkState, SourcePreview,
+    };
 
     const MB: &str = "69b0805a-0c4b-4047-8bdb-fb55824f0213";
 
@@ -18382,13 +18507,18 @@ mod release_link_box {
     #[test]
     fn wrong_kinds_explain_themselves() {
         let err = |s: &str| parse_link_input(s).unwrap_err();
-        assert_eq!(err("https://www.discogs.com/master/1386146"), "Not a Discogs release URL!");
-        assert_eq!(err("https://www.discogs.com/artist/152246"), "Not a Discogs release URL!");
-        assert_eq!(err("https://musicbrainz.org/release-group/ba3fb21f-8c7d-46b9-8f64-5c46b012be9e"), "Not a MB release URL!");
-        assert_eq!(err("https://musicbrainz.org/artist/14fcc498-17c7-41b0-aaec-25f14d679bd5"), "Not a MB release URL!");
-        assert_eq!(err("https://musicbrainz.org/release/not-a-uuid"), "Not a MB release URL!");
+        assert_eq!(err("https://www.discogs.com/master/"), "Not a Discogs release or master URL!");
+        assert_eq!(err("https://www.discogs.com/master/view/1386146"), "Not a Discogs release or master URL!");
+        assert_eq!(err("https://www.discogs.com/artist/152246"), "Not a Discogs release or master URL!");
+        assert_eq!(err("https://musicbrainz.org/release-group/not-a-uuid"), "Not a MB release or release group URL!");
+        assert_eq!(err("https://musicbrainz.org/artist/14fcc498-17c7-41b0-aaec-25f14d679bd5"), "Not a MB release or release group URL!");
+        assert_eq!(err("https://musicbrainz.org/release/not-a-uuid"), "Not a MB release or release group URL!");
         assert_eq!(err("https://nikturnermusic.bandcamp.com/"), "Not a Bandcamp album/track URL!");
-        assert_eq!(err("https://en.wikipedia.org/wiki/Xitintoday"), "Not a supported release URL!");
+        // Sites with their own rules can't come in as "any other site".
+        assert_eq!(err("https://bandcamp.com/download?id=1&sig=abc"), "Not a supported release URL!");
+        assert_eq!(err("https://bandcamp.com/someone/purchases"), "Not a supported release URL!");
+        assert_eq!(err("https://account.apple.com/x"), "Not a supported release URL!");
+        assert_eq!(err("https://www.spotify.com/account/overview"), "Not a supported release URL!");
         assert_eq!(err("hello"), "Not a supported release URL!");
         assert_eq!(err("https://music.apple.com/gb/artist/seijin-noborikawa/356347293"), "Not an Apple Music album URL!");
         assert_eq!(err("https://music.apple.com/gb/playlist/x/pl.u-abc"), "Not an Apple Music album URL!");
@@ -18398,6 +18528,32 @@ mod release_link_box {
         assert_eq!(err("https://spotify.link/AbCdEf"), "Use the full Spotify album URL!");
         assert_eq!(err("https://newreleases.discogs.com/"), "Not a Discogs shop release URL!");
         assert_eq!(err("https://blog.discogs.com/release/123"), "Not a supported release URL!");
+    }
+
+    #[test]
+    fn masters_and_release_groups_are_references_never_ids() {
+        let master = Ok(LinkInput::Reference("https://www.discogs.com/master/3644829".into()));
+        assert_eq!(parse_link_input("https://www.discogs.com/master/3644829"), master);
+        assert_eq!(parse_link_input("discogs.com/fr/master/3644829-Some-Name?x=1#y"), master);
+        assert_eq!(
+            parse_link_input("https://musicbrainz.org/release-group/BA3FB21F-8C7D-46B9-8F64-5C46B012BE9E"),
+            Ok(LinkInput::Reference(
+                "https://musicbrainz.org/release-group/ba3fb21f-8c7d-46b9-8f64-5c46b012be9e".into()
+            ))
+        );
+    }
+
+    #[test]
+    fn any_other_https_page_is_tidied_and_becomes_a_source() {
+        assert_eq!(
+            parse_link_input("https://tidal.com/album/123?utm_source=share"),
+            Ok(LinkInput::Store("https://tidal.com/album/123".into()))
+        );
+        assert!(parse_link_input("https://example.com/record?token=abc").is_err());
+    }
+
+    fn route_link(cur: &LinkState, input: LinkInput) -> LinkState {
+        super::route_link(cur, input).unwrap()
     }
 
     fn st(d: Option<i64>, m: Option<&str>, s: Option<&str>) -> LinkState {
@@ -18441,6 +18597,98 @@ mod release_link_box {
         assert_eq!(route_link(&st(Some(5), None, Some(dg)), LinkInput::Clear), st(None, None, None));
         assert_eq!(route_link(&st(None, Some(MB), Some(&mb)), LinkInput::Clear), st(None, None, None));
         assert_eq!(route_link(&st(Some(5), None, Some(bc)), LinkInput::Clear), st(None, None, Some(bc)));
+    }
+
+    #[test]
+    fn only_a_link_to_its_own_id_repeats_the_id() {
+        let mb = format!("https://musicbrainz.org/release/{MB}");
+        for (state, repeats) in [
+            (st(Some(5), None, Some("https://www.discogs.com/release/5")), true),
+            (st(Some(5), None, Some("http://discogs.com/fr/release/5-x?y=1")), true),
+            (st(None, Some(MB), Some(&mb)), true),
+            (st(Some(5), None, Some("https://www.discogs.com/release/55")), false),
+            (st(None, None, Some("https://www.discogs.com/release/5")), false),
+            (st(Some(5), None, Some("https://www.discogs.com/master/5")), false),
+            (st(Some(5), None, Some("https://newreleases.discogs.com/release/5")), false),
+            (st(Some(5), None, Some("5")), false),
+            (st(Some(5), None, None), false),
+        ] {
+            assert_eq!(state.source_repeats_id(), repeats, "{state:?}");
+        }
+        // A link to another release is a reference, so a new id keeps it.
+        let other = "https://www.discogs.com/release/7";
+        assert_eq!(route_link(&st(None, None, Some(other)), LinkInput::Discogs(5)), st(Some(5), None, Some(other)));
+        // A repeated id follows the id when it changes.
+        assert_eq!(
+            route_link(&st(Some(5), None, Some("https://www.discogs.com/release/5")), LinkInput::Discogs(6)),
+            st(Some(6), None, Some("https://www.discogs.com/release/6"))
+        );
+    }
+
+    #[test]
+    fn a_reference_never_replaces_a_real_source() {
+        let master = "https://www.discogs.com/master/9";
+        let dg = "https://www.discogs.com/release/5";
+        let bc = "https://x.bandcamp.com/album/y";
+        let add = |s: &LinkState| super::route_link(s, LinkInput::Reference(master.into()));
+        // Saved when there's nothing there, or only the repeated id. The id stays.
+        assert_eq!(add(&st(None, None, None)), Ok(st(None, None, Some(master))));
+        assert_eq!(add(&st(None, None, Some("  "))), Ok(st(None, None, Some(master))));
+        assert_eq!(add(&st(Some(5), None, Some(dg))), Ok(st(Some(5), None, Some(master))));
+        // Saving it again changes nothing.
+        assert_eq!(add(&st(None, None, Some(master))), Ok(st(None, None, Some(master))));
+        // Any real source is kept, including another master.
+        assert!(add(&st(None, None, Some(bc))).is_err());
+        assert!(add(&st(Some(5), None, Some(bc))).is_err());
+        assert!(add(&st(None, None, Some("https://www.discogs.com/master/10"))).is_err());
+        // A later id keeps the master, and so does clearing that id.
+        let both = route_link(&st(None, None, Some(master)), LinkInput::Discogs(5));
+        assert_eq!(both, st(Some(5), None, Some(master)));
+        assert_eq!(route_link(&both, LinkInput::Clear), st(None, None, Some(master)));
+    }
+
+    #[test]
+    fn removing_a_source_leaves_the_id_link() {
+        let bc = "https://x.bandcamp.com/album/y";
+        let dg = "https://www.discogs.com/release/5";
+        let mb = format!("https://musicbrainz.org/release/{MB}");
+        assert_eq!(without_source(&st(None, None, Some(bc))), st(None, None, None));
+        assert_eq!(without_source(&st(Some(5), Some(MB), Some(bc))), st(Some(5), Some(MB), Some(dg)));
+        assert_eq!(without_source(&st(None, Some(MB), Some(bc))), st(None, Some(MB), Some(&mb)));
+        // Nothing real to remove.
+        assert_eq!(without_source(&st(Some(5), None, Some(dg))), st(Some(5), None, Some(dg)));
+        assert_eq!(without_source(&st(None, None, None)), st(None, None, None));
+    }
+
+    #[test]
+    fn the_preview_shows_what_saving_would_do() {
+        let dg = "https://www.discogs.com/release/5";
+        let bc = "https://x.bandcamp.com/album/y";
+        let preview = |s: &LinkState, v: &str| preview_link(s, v).unwrap();
+        // Ids need no look first, and neither does clearing one.
+        assert_eq!(preview(&st(None, None, None), "5"), None);
+        assert_eq!(preview(&st(Some(5), None, Some(dg)), ""), None);
+        // Replacing a repeated id isn't replacing a source.
+        assert_eq!(
+            preview(&st(Some(5), None, Some(dg)), "https://tidal.com/album/1?utm_source=x"),
+            Some(SourcePreview {
+                url: "https://tidal.com/album/1".into(),
+                site: "Tidal".into(),
+                replaces: None,
+                unchanged: false,
+            })
+        );
+        let over = preview(&st(None, None, Some(bc)), "https://tidal.com/album/1").unwrap();
+        assert_eq!(over.replaces.as_deref(), Some(bc));
+        let same = preview(&st(None, None, Some(bc)), bc).unwrap();
+        assert!(same.unchanged && same.replaces.is_none());
+        // A refusal comes before anything is saved.
+        assert!(preview_link(&st(None, None, Some(bc)), "https://www.discogs.com/master/9").is_err());
+        // What the preview shows is what gets saved, and saving it again is a no-op.
+        for v in ["https://example.com/p?id=1&gclid=2", "https://example.com/p?q=a%20b", "https://www.discogs.com/fr/master/9-x"] {
+            let url = preview(&st(None, None, None), v).unwrap().url;
+            assert!(preview(&st(None, None, Some(&url)), &url).unwrap().unchanged, "{url}");
+        }
     }
 }
 

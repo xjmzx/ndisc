@@ -1,4 +1,4 @@
-import { FormEvent, useState } from "react";
+import { useEffect, useState, FormEvent } from "react";
 import {
   ChevronDown,
   ChevronUp,
@@ -14,10 +14,13 @@ import { GenrePicker } from "./GenrePicker";
 import { FeedbackArea, type FeedbackTone } from "./FeedbackArea";
 import {
   addRelease,
+  checkReleaseLink,
   setReleaseLink,
+  type SourcePreview,
   setReleaseSource,
   type Release,
 } from "../lib/tauri";
+import { LINK_HELP, LINK_PLACEHOLDER, SourcePreviewText } from "./LinkBox";
 import {
   GENRE_SLOT_CAP,
   houseGenreOrder,
@@ -73,6 +76,17 @@ export function AddReleaseForm({
   // the link box go through the same calls Release detail uses, after insert.
   const [sourceLabel, setSourceLabel] = useState("");
   const [link, setLink] = useState("");
+  // The last link checked, and the source it would save (null for an ID).
+  // Saving waits until a source's cleaned link has been shown for this exact
+  // text, because sources are published.
+  const [checked, setChecked] = useState<{
+    link: string;
+    preview: SourcePreview | null;
+    error: string | null;
+  } | null>(null);
+  const linkText = link.trim();
+  const linkPreview = checked?.link === linkText ? checked.preview : null;
+  const linkError = checked?.link === linkText ? checked.error : null;
   const [genres, setGenres] = useState<string[]>([]);
   const [saving, setSaving] = useState(false);
   // The last save's outcome, for the feedback area. Cleared on the next edit.
@@ -91,8 +105,27 @@ export function AddReleaseForm({
     setRelease(EMPTY);
     setSourceLabel("");
     setLink("");
+    setChecked(null);
     setGenres([]);
   }
+
+  // Check the link once typing pauses, not when the box is left: clicking
+  // Save release leaves it too, so the preview would appear mid-click and go unread.
+  useEffect(() => {
+    if (!linkText) return;
+    let live = true;
+    const timer = setTimeout(() => {
+      checkReleaseLink(null, linkText).then(
+        (preview) => live && setChecked({ link: linkText, preview, error: null }),
+        (e) =>
+          live && setChecked({ link: linkText, preview: null, error: String(e) }),
+      );
+    }, 400);
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
+  }, [linkText]);
 
   // The essentials a release needs before it can be saved; everything else
   // can come later from the link and Enrich.
@@ -112,6 +145,17 @@ export function AddReleaseForm({
     }
     setSaving(true);
     setError(null);
+    if (linkText && checked?.link !== linkText) {
+      // Not checked yet, so a source hasn't been seen. A refused link doesn't
+      // stop the release from being added: the save below says why.
+      const preview = await checkReleaseLink(null, linkText).catch(() => null);
+      if (preview) {
+        setChecked({ link: linkText, preview, error: null });
+        setSaving(false);
+        setNote({ tone: "warn", text: "Check the source link, then press Save release again" });
+        return;
+      }
+    }
     const slots = houseGenreOrder(genres.slice(0, GENRE_SLOT_CAP));
     let id: number;
     try {
@@ -132,8 +176,8 @@ export function AddReleaseForm({
     }
     // The release exists now; a refused link or source shouldn't lose it.
     const problems: string[] = [];
-    if (link.trim()) {
-      await setReleaseLink(id, link.trim()).catch((e) =>
+    if (linkText) {
+      await setReleaseLink(id, linkPreview?.url ?? linkText).catch((e) =>
         problems.push(`link not saved: ${String(e)}`),
       );
     }
@@ -313,13 +357,24 @@ export function AddReleaseForm({
           <input
             type="text"
             value={link}
-            onChange={(e) => setLink(e.target.value)}
-            placeholder="discogs · mb · store"
+            onChange={(e) => {
+              setLink(e.target.value);
+              setNote(null);
+            }}
+            placeholder={LINK_PLACEHOLDER}
             aria-label="release link"
-            title="A Discogs or MusicBrainz release link, or a store link (Bandcamp, Apple Music, Spotify)"
+            title={LINK_HELP}
             spellCheck={false}
-            className={`${CHIP_CLS} w-28`}
+            className={`${CHIP_CLS} w-36`}
           />
+          {linkError && (
+            <span className="text-alert text-[10px]">{linkError}</span>
+          )}
+          {linkPreview && (
+            <div className="basis-full rounded bg-surface/40 px-2 py-1.5">
+              <SourcePreviewText preview={linkPreview} />
+            </div>
+          )}
         </div>
         {/* Genres sit apart from the fields, as in Release detail. */}
         <div className="!mt-4 pt-3 border-t border-surface/60 flex flex-wrap items-center gap-x-3 gap-y-2">
