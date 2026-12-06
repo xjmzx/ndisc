@@ -219,7 +219,7 @@ export function AddReleaseForm({
         className="text-xs flex flex-col"
       >
         <div className="flex gap-4 items-stretch">
-          <CoverArt src={coverPreview} alt="cover preview" />
+          <CoverArt src={coverPreview} alt="cover preview" art="frame" />
           <div className="flex-1 min-w-0 flex flex-col gap-2">
             <MediumToggle
               value={release.medium ?? null}
