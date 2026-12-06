@@ -23,6 +23,34 @@ wave; an app-only change bumps ndisc alone. See
 
 ## Unreleased
 
+## 0.15.0 — 2026-12-06
+
+### Added
+- **Genre dots on the cover views.** Up to five, in the same colours and the
+  same order as the readers use, with the full list on hover. ndisc has had
+  the genre data all along; the cover views were the one place that didn't
+  show it.
+
+### Changed
+- **What you have and where it came from now read as one mark, on every cover
+  view.** They were two chips side by side, about two separate things. The
+  medium glyph, the word where there's room for it, and the source dot now sit
+  on one background: filled for physical, hollow for digital, and the dot's
+  colour for the platform. The cover wall gets the same mark a size smaller.
+  This is how glmps and nview have always drawn it — the cover views are the
+  newest thing in ndisc and had drifted.
+- **The large cover view shows the source too.** It used to show the medium
+  and nothing else, not even on hover, so it was the one view that couldn't
+  tell you where a release came from. Every cover view now names the medium,
+  what you have, and the source on hover.
+- **Add Release has its own placeholder** where the cover will go, instead of
+  the blank square the rest of the app uses.
+
+### Fixed
+- **The source box no longer clips its own suggestions.** The input was
+  narrower than the list it drops down, so longer platform names were cut off
+  mid-word in both the release card and batch edit.
+
 ## 0.14.0 — 2026-12-02
 
 ### Added
