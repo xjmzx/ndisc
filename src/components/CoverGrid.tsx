@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { convertFileSrc } from "@tauri-apps/api/core";
-import type { Release } from "../lib/tauri";
+import { genreSlots, type Release } from "../lib/tauri";
 import { cn } from "../lib/cn";
+import { genreDisplay } from "../lib/genre";
 import { digitalCopy, releaseSourceColor, sourceSummary } from "../lib/source";
 import { Dot } from "./SourceDot";
 import type { GridSort, ReleaseLayout } from "./ViewToggle";
@@ -154,12 +155,16 @@ function Tile({
   const [src, onError] = useCover(r);
   const physical = r.medium === "physical";
   const name = `${r.artist} – ${r.title}`;
-  // The large grid spells out the medium. The smaller two have no room for
-  // the word, so their chip shows the source, and the tooltip says the rest.
+  // What you have and where it came from, at every density. The large grid
+  // used to title itself with the name alone, which made it the one view with
+  // no source information anywhere, tooltip included.
   const { have, source } = sourceSummary(r);
-  const label = layout === "grid" ? name : [name, have, source].join("\n");
+  const label = [name, have, source].join("\n");
 
-  // Cover wall: artwork and the source chip, nothing else.
+  // Cover wall: artwork and the medium dot, nothing else. The medium goes in
+  // this corner, not the source — glmps's `xs` and nview's CoverTile both put
+  // a bare physical/digital dot here, so a lone dot top-left means the same
+  // thing wherever you are in the suite.
   if (layout === "grid-xs") {
     return (
       <button
@@ -170,7 +175,7 @@ function Tile({
                    hover:border-accent/50 transition-colors overflow-hidden"
       >
         <div className="relative aspect-square bg-surface/40 grid place-items-center text-muted/50">
-          <SourceChip release={r} size={7} className="top-1 left-1 p-[3px]" />
+          <IndicatorChip release={r} layout="grid-xs" />
           {src ? (
             <img src={src} alt="" loading="lazy" onError={onError} className="w-full h-full object-cover" />
           ) : (
@@ -185,6 +190,8 @@ function Tile({
 
   const sm = layout === "grid-sm";
   const facets = [r.year, r.format, r.label, r.country].filter(Boolean).join(" · ");
+  // Stored in house order by the backend, so they are read straight through.
+  const genres = genreSlots(r).filter((g): g is string => !!g);
   return (
     <button
       type="button"
@@ -194,30 +201,7 @@ function Tile({
                  hover:border-accent/50 transition-colors overflow-hidden"
     >
       <div className="relative aspect-square bg-surface/40 grid place-items-center text-muted/50 text-xs">
-        {sm ? (
-          <SourceChip release={r} size={8} className="top-1.5 left-1.5 p-1" />
-        ) : (
-          <span
-            className={cn(
-              "absolute top-1.5 left-1.5 z-10 inline-flex items-center gap-1 rounded border",
-              "bg-panel/80 backdrop-blur-sm font-mono uppercase tracking-widest",
-              "text-[9px] px-1.5 py-0.5",
-              physical ? "border-medium/40 text-medium" : "border-surface text-muted",
-            )}
-          >
-            <svg width="6" height="6" viewBox="0 0 6 6" aria-hidden="true" className="shrink-0">
-              <circle
-                cx="3"
-                cy="3"
-                r="2.2"
-                fill={physical ? "currentColor" : "none"}
-                stroke="currentColor"
-                strokeWidth="1"
-              />
-            </svg>
-            {physical ? "physical" : "digital"}
-          </span>
-        )}
+        <IndicatorChip release={r} layout={layout} />
         {src ? (
           <img src={src} alt="" loading="lazy" onError={onError} className="w-full h-full object-cover" />
         ) : (
@@ -227,6 +211,7 @@ function Tile({
         )}
       </div>
       <div className={sm ? "p-2 space-y-0.5" : "p-3 space-y-1"}>
+        <GenreDots genres={genres} />
         <div className="uppercase tracking-wider text-accent/70 truncate text-[10px]">{r.artist}</div>
         <div
           className={cn(
@@ -244,34 +229,105 @@ function Tile({
   );
 }
 
-// The small grids' source mark: the list's source dot (same colour, same
-// partial fade, grey without a source colour) on a flat dark chip, so it reads
-// on any artwork.
-function SourceChip({
+// The medium glyph: a ring, filled when the release is physical. 6 × 6 at
+// r 2.2, the same drawing the readers use, so the mark is identical across the
+// suite and only the token differs (ndisc has its own `medium` colour).
+function MediumGlyph({ physical, size }: { physical: boolean; size: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 6 6" aria-hidden="true" className="shrink-0">
+      <circle
+        cx="3"
+        cy="3"
+        r="2.2"
+        fill={physical ? "currentColor" : "none"}
+        stroke="currentColor"
+        strokeWidth="1"
+      />
+    </svg>
+  );
+}
+
+// The cover overlay, at all three densities: medium glyph, the word where
+// there is room for it, then the source dot — on ONE background.
+//
+// They were two chips side by side, which read as two separate marks about two
+// separate things. One background is the house shape now, in ndisc and in the
+// readers alike: the medium says what you have, the dot's colour says where it
+// came from, and together they are one answer.
+//
+// The cover wall keeps the background too. Bare marks were the alternative,
+// but a hollow ring on a pale cover is close to invisible — which is the whole
+// job of the backdrop.
+//
+// Two deliberate departures from the readers, both of them information ndisc
+// has and a reader cannot:
+//   • they draw no dot at all when no platform is recognised; ndisc falls back
+//     to grey, as its own list row does, because "no source" is worth seeing;
+//   • ndisc fades the dot when a source gave only part of the digital copy.
+//     `sourceLabel` is local-only and never published, so a reader has no way
+//     to know either of these.
+function IndicatorChip({
   release: r,
-  size,
-  className,
+  layout,
 }: {
   release: Release;
-  size: number;
-  className?: string;
+  layout: Exclude<ReleaseLayout, "list">;
 }) {
+  const physical = r.medium === "physical";
+  const xs = layout === "grid-xs";
+  // The cover wall's tiles are about two thirds the width of the small grid's,
+  // so the marks step down with them rather than keeping their absolute size.
+  const mark = xs ? 5 : 6;
   const color = releaseSourceColor(r);
+  const { have, source } = sourceSummary(r);
   return (
     <span
-      aria-hidden="true"
+      role="img"
+      title={[physical ? "Physical release" : "Digital release", have, source].join("\n")}
+      aria-label={[physical ? "physical release" : "digital release", have, source].join(", ")}
       className={cn(
-        "absolute z-10 rounded bg-panel/85",
-        !color && "text-muted",
-        className,
+        "absolute z-10 inline-flex items-center rounded border",
+        "bg-panel/80 backdrop-blur-sm font-mono uppercase tracking-widest text-[9px]",
+        physical ? "border-medium/40 text-medium" : "border-surface text-muted",
+        xs ? "top-1 left-1 gap-0.5 px-1 py-0.5" : "top-1.5 left-1.5 gap-1 px-1.5 py-0.5",
       )}
-      style={color ? { color } : undefined}
     >
-      <Dot
-        size={size}
-        shape={digitalCopy(r) === "partial" ? "partial" : "full"}
-        className="block"
-      />
+      <MediumGlyph physical={physical} size={mark} />
+      {layout === "grid" && (physical ? "physical" : "digital")}
+      {/* Its own colour, independent of the chip's medium tint. */}
+      <span
+        className={cn("inline-flex shrink-0", !color && "text-muted")}
+        style={color ? { color } : undefined}
+      >
+        <Dot
+          size={mark}
+          shape={digitalCopy(r) === "partial" ? "partial" : "full"}
+          className="block"
+        />
+      </span>
+    </span>
+  );
+}
+
+// Up to five genre dots — the readers' GenreDotChip in ndisc's tokens. One
+// pill, one dot per filled slot, coloured by that slug's --c-g-* var. ndisc
+// owns this data and was the only one of the four not showing it on a card.
+function GenreDots({ genres }: { genres: string[] }) {
+  if (genres.length === 0) return null;
+  return (
+    <span
+      className="inline-flex items-center gap-px shrink-0 px-1.5 py-0.5 rounded-full
+                 border border-fg/10 bg-black/40"
+      title={genres.map(genreDisplay).join(" · ")}
+    >
+      {genres.map((g) => (
+        <span
+          key={g}
+          aria-hidden="true"
+          className="w-2 h-2 rounded-full ring-1 ring-fg/10"
+          style={{ backgroundColor: `rgb(var(--c-g-${g}))` }}
+        />
+      ))}
     </span>
   );
 }
