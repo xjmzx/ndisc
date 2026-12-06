@@ -1875,7 +1875,7 @@ function EditableSource({ value, onChange }: EditableSourceProps) {
           onClick={() => setEditing(true)}
           title={value ? `source: ${value}` : "Set acquisition source"}
           aria-label="acquisition source"
-          className="w-40 h-6 group inline-flex items-center gap-1.5 px-1.5 py-0
+          className="w-44 h-6 group inline-flex items-center gap-1.5 px-1.5 py-0
                      rounded bg-surface/40 hover:bg-surface/70 border
                      border-surface/60 hover:border-accent/50 transition-colors
                      text-left text-fg/90"
@@ -1922,7 +1922,12 @@ function EditableSource({ value, onChange }: EditableSourceProps) {
           }
         }}
         spellCheck={false}
-        className="w-32 h-6 px-1.5 py-0 rounded bg-surface text-fg outline-none
+        /* w-44, matching the resting button so the field doesn't resize when
+           you click it — and wide enough for the longest source name. WebKit
+           sizes the <datalist> popup to the input and clips option text with
+           NO ellipsis, so at w-32 "Apple Music (partial)" rendered as a second
+           "Apple Music" and read as a duplicate entry. */
+        className="w-44 h-6 px-1.5 py-0 rounded bg-surface text-fg outline-none
                    border border-accent/50 text-xs placeholder:text-muted/60
                    disabled:opacity-50"
       />

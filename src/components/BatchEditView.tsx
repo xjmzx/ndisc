@@ -737,8 +737,14 @@ function SelectionBar({
         list={listId}
         placeholder={placeholder}
         disabled={busy}
-        className="w-36 px-2 py-0.5 rounded bg-surface text-fg placeholder:text-muted
-                   border border-transparent focus:border-accent/50 outline-none"
+        /* The source box is the one with a <datalist>, and WebKit sizes that
+           popup to the input and clips options with no ellipsis — w-36 cut
+           "Apple Music (partial)" down to a duplicate-looking "Apple Music". */
+        className={cn(
+          listId ? "w-44" : "w-36",
+          `px-2 py-0.5 rounded bg-surface text-fg placeholder:text-muted
+           border border-transparent focus:border-accent/50 outline-none`,
+        )}
       />
       <button
         type="button"
