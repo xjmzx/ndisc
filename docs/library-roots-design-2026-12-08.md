@@ -4,6 +4,15 @@
 part (§ 5, ndisc) was built on 2026-12-08** (unreleased, for 0.16.0), along
 with step 1 of § 6 on oobn. nplay and ntree are not built.
 
+**ntree's part was built on 2026-12-09** (unreleased, after ntree 0.4.9),
+with option (b) of § 5: ndisc's `catalogue.json` (version 2) marks `locked`
+releases, and ntree refuses to publish their clips. It departs from the
+"one saved scan for all roots" idea discussed in conversation: ntree works on
+**one source at a time**, switched beside *Source*, and each source keeps its
+own clip folder and saved scan (`last_scan.<name>.json`). That keeps every
+orphan check within one source/clips pair. The mixes' clip folder is
+`music_mixes_clips` in roots.json.
+
 One departure from § 4: the root's category is a roots.json key (`"category":
 "mix"`), not hard-coded for mix roots. On oobn the entry reads `"collection":
 "Mixes", "category": "mix"`. This is the first concrete use of the roots model sketched in

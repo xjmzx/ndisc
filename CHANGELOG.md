@@ -23,6 +23,12 @@ wave; an app-only change bumps ndisc alone. See
 
 ## Unreleased
 
+### Added
+- **`catalogue.json` marks locked releases** (`"locked": true`, version 2), so
+  ntree can refuse to publish clips of them. It's rewritten after every rescan
+  and every collection change (filing, removing, locking, deleting), not only
+  on publish.
+
 ## 0.16.1 — 2026-12-09
 
 ### Added

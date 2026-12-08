@@ -164,8 +164,13 @@ there is nothing that would tell you if they stopped agreeing.
 `type: "source"` root in the shared `roots.json` (§ the terrain model, read by
 nsmpl too), and a root can name a `collection` and a `category` for what it
 discovers. That is how a folder of mixes is catalogued but kept local: its
-releases land in a locked collection. nplay and ntree don't read the extra roots
-yet. See `docs/library-roots-design-2026-12-08.md`.
+releases land in a locked collection. See `docs/library-roots-design-2026-12-08.md`.
+
+ntree (unreleased after 0.4.9) reads the same file: it offers each source root
+with the clip tree that mirrors it (`type: "output"`, `mirrorOf`), keeps a saved
+scan per source, and refuses to publish a clip of a release ndisc has locked —
+read from `catalogue.json` (version 2 carries `locked`). nplay doesn't read the
+extra roots yet.
 
 The consequence is asymmetric and only surfaces on the day the library moves,
 or a machine is rebuilt, or a drive letter changes: **`nplay` needs one config

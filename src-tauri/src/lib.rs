@@ -3271,6 +3271,13 @@ fn list_collections(app: tauri::AppHandle, include_retired: Option<bool>) -> Res
     collections_list(&open(&app)?, include_retired.unwrap_or(false))
 }
 
+/// Rewrite published.json + catalogue.json after anything that can change what
+/// is locked, so a suite app checking `locked` never reads a stale answer.
+/// Best-effort: the change itself already succeeded.
+fn refresh_suite_manifests(app: &tauri::AppHandle) {
+    let _ = write_published_manifest(app);
+}
+
 #[tauri::command]
 fn create_collection(app: tauri::AppHandle, name: String, note: Option<String>) -> Result<Collection, String> {
     collection_create(&open(&app)?, &name, note.as_deref())
@@ -3278,22 +3285,30 @@ fn create_collection(app: tauri::AppHandle, name: String, note: Option<String>) 
 
 #[tauri::command]
 fn update_collection(app: tauri::AppHandle, id: i64, patch: CollectionPatch) -> Result<Collection, String> {
-    collection_update(&open(&app)?, id, &patch)
+    let c = collection_update(&open(&app)?, id, &patch)?;
+    refresh_suite_manifests(&app);
+    Ok(c)
 }
 
 #[tauri::command]
 fn delete_collection(app: tauri::AppHandle, id: i64) -> Result<(), String> {
-    collection_delete(&open(&app)?, id)
+    collection_delete(&open(&app)?, id)?;
+    refresh_suite_manifests(&app);
+    Ok(())
 }
 
 #[tauri::command]
 fn add_to_collection(app: tauri::AppHandle, id: i64, release_ids: Vec<i64>) -> Result<usize, String> {
-    collection_add(&mut open(&app)?, id, &release_ids)
+    let n = collection_add(&mut open(&app)?, id, &release_ids)?;
+    refresh_suite_manifests(&app);
+    Ok(n)
 }
 
 #[tauri::command]
 fn remove_from_collection(app: tauri::AppHandle, id: i64, release_ids: Vec<i64>) -> Result<usize, String> {
-    collection_remove(&mut open(&app)?, id, &release_ids)
+    let n = collection_remove(&mut open(&app)?, id, &release_ids)?;
+    refresh_suite_manifests(&app);
+    Ok(n)
 }
 
 #[tauri::command]
@@ -5469,6 +5484,8 @@ fn reconcile_library_blocking(
     for row in roots_scanned.iter_mut() {
         row.unmounted = scan.unmounted_by_root.get(&row.name).copied().unwrap_or(0);
     }
+    // New releases may have been filed into a locked collection.
+    refresh_suite_manifests(&app);
 
     let scanned_at = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -5598,6 +5615,11 @@ pub struct CatalogueRelease {
     pub dir: String,
     pub label: Option<String>,
     pub catalog: Option<String>,
+    /// In a locked collection: ndisc refuses to publish it, and suite apps
+    /// that publish derived media (ntree's clips) must refuse too. Omitted
+    /// when false, so older readers see the same file.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub locked: bool,
 }
 
 #[derive(Serialize)]
@@ -5630,15 +5652,21 @@ fn write_catalogue_manifest(
               ORDER BY artist, title",
         )
         .map_err(|e| e.to_string())?;
+    let locked: HashSet<i64> = publish_locks(conn, None)?
+        .into_iter()
+        .map(|l| l.release_id)
+        .collect();
     let rows = stmt
         .query_map([], |r| {
+            let id: i64 = r.get(0)?;
             Ok(CatalogueRelease {
-                id: r.get(0)?,
+                id,
                 artist: r.get(1)?,
                 title: r.get(2)?,
                 dir: r.get(3)?,
                 label: r.get(4)?,
                 catalog: r.get(5)?,
+                locked: locked.contains(&id),
             })
         })
         .map_err(|e| e.to_string())?;
@@ -5647,7 +5675,9 @@ fn write_catalogue_manifest(
         releases.push(row.map_err(|e| e.to_string())?);
     }
     let manifest = CatalogueManifest {
-        version: 1,
+        // 2: releases carry `locked`. A reader must not take a missing flag in
+        // a version-1 file to mean "not locked".
+        version: 2,
         generated_at: std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs() as i64)
@@ -18354,6 +18384,33 @@ mod library_roots_tests {
         assert_eq!(cat, "mix");
         // And the publish lock sees them.
         assert_eq!(publish_locks(&c, None).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn catalogue_marks_locked_releases_and_only_those() {
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch(SCHEMA).unwrap();
+        ensure_column(&c, "releases", "category", "TEXT").unwrap();
+        for (t, fp) in [("Mix", "/data/music_mixes/A/Mix"), ("Album", "/data/music/A/Album")] {
+            c.execute(
+                "INSERT INTO releases (artist, title, file_path) VALUES ('A', ?1, ?2)",
+                params![t, fp],
+            )
+            .unwrap();
+        }
+        let roots = discovery_roots_from(Some("/data/music"), &manifest(LIVE));
+        apply_root_to_new_release(&c, &roots[1], 1, &mut HashMap::new()).unwrap();
+        let dir = std::env::temp_dir().join(format!("ndisc-cat-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        write_catalogue_manifest(&c, &dir, Some("/data/music".into()), &roots).unwrap();
+        let v: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.join("catalogue.json")).unwrap()).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let rels = v["releases"].as_array().unwrap();
+        let by_title = |t: &str| rels.iter().find(|r| r["title"] == t).unwrap().clone();
+        assert_eq!(by_title("Mix")["locked"], serde_json::json!(true));
+        assert!(by_title("Album").get("locked").is_none(), "false is omitted");
+        assert_eq!(v["roots"]["music_mixes"], "/data/music_mixes");
     }
 
     #[test]
