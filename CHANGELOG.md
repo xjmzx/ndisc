@@ -23,6 +23,8 @@ wave; an app-only change bumps ndisc alone. See
 
 ## Unreleased
 
+## 0.16.0 — 2026-12-08
+
 ### Added
 - **More than one library folder.** Rescan now also walks every source root in
   the suite's `roots.json` (`~/.config/ndisc-suite/roots.json`), not just the
