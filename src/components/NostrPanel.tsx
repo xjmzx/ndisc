@@ -26,7 +26,7 @@ import {
   type PublishProgress,
   type RelayHealth,
 } from "../lib/tauri";
-import { publishStateMeta } from "../lib/publishState";
+import { publishFilterMeta } from "../lib/publishState";
 import type { FilterContext } from "./ReleaseList";
 
 interface NostrPanelProps {
@@ -88,7 +88,7 @@ export function describeFilter(f: FilterContext): string {
   // Physical takes in digital releases you also have physically.
   if (f.medium) parts.push(f.medium === "physical" ? "have physically" : f.medium);
   if (f.publishStateFilter)
-    parts.push(publishStateMeta(f.publishStateFilter).label.toLowerCase());
+    parts.push(publishFilterMeta(f.publishStateFilter).label.toLowerCase());
   if (f.labelFilter === "with_label") parts.push("has label");
   if (f.labelFilter === "without_label") parts.push("no label");
   if (f.genreFilter === "with_genre") parts.push("has genre");

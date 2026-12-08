@@ -69,6 +69,9 @@ export interface Release {
 
 // Four-state publish lifecycle for a release. NULL/absent reads as "never".
 export type PublishState = "never" | "published" | "stale" | "retracted";
+/** The publish-state filter: the four states, plus `locked`, every release in
+ *  a locked collection. With `never`, locked releases are left out. */
+export type PublishStateFilter = PublishState | "locked";
 export type LabelFilter = "with_label" | "without_label";
 export type GenreFilter = "with_genre" | "without_genre";
 export type VideoFilter = "with_video" | "without_video";
@@ -210,7 +213,7 @@ export async function listReleases(
   query?: string,
   medium?: "physical" | "digital",
   needsCover?: boolean,
-  publishStateFilter?: PublishState,
+  publishStateFilter?: PublishStateFilter,
   labelFilter?: LabelFilter,
   genreFilter?: GenreFilter,
   videoFilter?: VideoFilter,
@@ -508,7 +511,7 @@ export async function exportMarkdown(
     query?: string;
     medium?: "physical" | "digital";
     needsCover?: boolean;
-    publishStateFilter?: PublishState;
+    publishStateFilter?: PublishStateFilter;
     labelFilter?: LabelFilter;
     collectionId?: number;
   },

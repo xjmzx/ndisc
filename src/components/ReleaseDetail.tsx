@@ -25,6 +25,7 @@ import {
   Unlink,
   Upload,
   X,
+  Lock,
 } from "lucide-react";
 import { useReactions } from "../hooks/useReactions";
 import { REACTION_DOWN, REACTION_UP, displayCount } from "../lib/rating";
@@ -820,6 +821,22 @@ export function ReleaseDetail({
         <>
           <span className="text-fg">{release.artist} /</span>{" "}
           <span className="text-accent">{release.title}</span>
+          {/* Locked: a collection holding this release blocks publishing.
+              Said here, by the name, so it is seen before Publish is tried. */}
+          {lockedBy.length > 0 && (
+            <span
+              title={
+                `Publishing locked by ${lockedBy.join(", ")}. ` +
+                "It stays in the catalogue and is never published; unlock the collection to publish it."
+              }
+              className="ml-2 inline-flex items-center gap-1 align-middle px-1.5 py-0.5
+                         rounded-full bg-surface text-muted text-[10px] font-normal
+                         normal-case tracking-normal"
+            >
+              <Lock size={9} />
+              {lockedBy.join(", ")}
+            </span>
+          )}
         </>
       }
       right={

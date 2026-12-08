@@ -3560,11 +3560,26 @@ fn list_releases(
     };
 
     // Four-state publish lifecycle. NULL is read as 'never' (pre-column rows).
+    // `locked` is a fifth filter, not a state: releases in any locked
+    // collection (retired ones included, as `publish_locks` decides). "Never"
+    // leaves them out, so it lists only what is still meant to be published;
+    // the other states keep them, since a locked release can have been
+    // published before it was locked.
     let state_clause = match publish_state_filter.as_deref() {
-        Some("never") => "AND (publish_state IS NULL OR publish_state = 'never')",
+        Some("never") => {
+            "AND (publish_state IS NULL OR publish_state = 'never')
+             AND id NOT IN (SELECT rc.release_id FROM release_collections rc
+                              JOIN collections c ON c.id = rc.collection_id
+                             WHERE c.locked = 1)"
+        }
         Some("published") => "AND publish_state = 'published'",
         Some("stale") => "AND publish_state = 'stale'",
         Some("retracted") => "AND publish_state = 'retracted'",
+        Some("locked") => {
+            "AND id IN (SELECT rc.release_id FROM release_collections rc
+                          JOIN collections c ON c.id = rc.collection_id
+                         WHERE c.locked = 1)"
+        }
         _ => "",
     };
 

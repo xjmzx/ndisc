@@ -19,6 +19,7 @@ import {
   ShoppingBag,
   MoreVertical,
   Radar,
+  Lock,
   Radio,
   RefreshCw,
   Settings,
@@ -92,7 +93,7 @@ import {
   type LibraryScanSummary,
   type OrphanEvent,
   type OrphanInfo,
-  type PublishState,
+  type PublishStateFilter,
   type ManifestSummary,
   type PublishedCoverReconcile,
   type CoverMigration,
@@ -135,7 +136,9 @@ import {
 import { Dot } from "./SourceDot";
 import { useSourceMetaVersion } from "../hooks/useSourceMeta";
 import {
+  LOCKED_FILTER,
   PUBLISH_STATES,
+  publishFilterMeta,
   publishStateMeta,
   publishStateOf,
 } from "../lib/publishState";
@@ -158,7 +161,7 @@ import {
 export interface FilterContext {
   query: string;
   medium: "physical" | "digital" | null;
-  publishStateFilter: PublishState | null;
+  publishStateFilter: PublishStateFilter | null;
   labelFilter: LabelFilter | null;
   genreFilter: GenreFilter | null;
   videoFilter: VideoFilter | null;
@@ -230,7 +233,7 @@ export function ReleaseList({
   const [query, setQuery] = useState("");
   const [medium, setMedium] = useState<MediumFilter>("");
   const [publishStateFilter, setPublishStateFilter] =
-    useState<"" | PublishState>("");
+    useState<"" | PublishStateFilter>("");
   const [labelFilter, setLabelFilter] = useState<"" | LabelFilter>("");
   const [genreFilter, setGenreFilter] = useState<"" | GenreFilter>("");
   const [videoFilter, setVideoFilter] = useState<"" | VideoFilter>("");
@@ -3646,8 +3649,8 @@ function PublishStateFilter({
   value,
   onChange,
 }: {
-  value: "" | PublishState;
-  onChange: (v: "" | PublishState) => void;
+  value: "" | PublishStateFilter;
+  onChange: (v: "" | PublishStateFilter) => void;
 }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
@@ -3660,7 +3663,9 @@ function PublishStateFilter({
     return () => document.removeEventListener("mousedown", onDoc);
   }, [open]);
 
-  const meta = value !== "" ? publishStateMeta(value) : null;
+  // The dot on the button: a state's colour, or a lock for `locked`.
+  const meta = value !== "" && value !== "locked" ? publishStateMeta(value) : null;
+  const shown = value !== "" ? publishFilterMeta(value) : null;
 
   return (
     <div className="relative" ref={ref}>
@@ -3668,8 +3673,8 @@ function PublishStateFilter({
         type="button"
         onClick={() => setOpen((o) => !o)}
         title={
-          meta
-            ? `Publish state: ${meta.label} — ${meta.desc}`
+          shown
+            ? `Publish state: ${shown.label} — ${shown.desc}`
             : "Filter by Nostr publish state"
         }
         aria-haspopup="menu"
@@ -3689,6 +3694,9 @@ function PublishStateFilter({
             className={cn("absolute -top-0.5 -right-0.5", meta.dot)}
             fill="currentColor"
           />
+        )}
+        {value === "locked" && (
+          <Lock size={8} className="absolute -top-0.5 -right-0.5 text-muted" />
         )}
       </button>
       {open && (
@@ -3734,6 +3742,24 @@ function PublishStateFilter({
               {s.label}
             </button>
           ))}
+          <div className="my-1 border-t border-surface/60" />
+          <button
+            role="menuitemradio"
+            aria-checked={value === "locked"}
+            title={LOCKED_FILTER.desc}
+            onClick={() => {
+              onChange("locked");
+              setOpen(false);
+            }}
+            className={cn(
+              "w-full flex items-center gap-2 px-3 py-1.5 text-left",
+              "hover:bg-surface/60 transition-colors",
+              value === "locked" ? "bg-surface/50 text-fg" : "text-fg/80",
+            )}
+          >
+            <Lock size={8} className="text-muted" />
+            {LOCKED_FILTER.label}
+          </button>
         </div>
       )}
     </div>

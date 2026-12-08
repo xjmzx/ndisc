@@ -23,6 +23,17 @@ wave; an app-only change bumps ndisc alone. See
 
 ## Unreleased
 
+### Added
+- **A "Locked" choice in the publish-state filter.** It lists every release
+  in a locked collection, such as your mixes, whatever its state.
+- **A lock chip by the release name** on the release card, naming the
+  collection that locks it. Before, the only sign was a greyed-out Publish
+  button.
+
+### Changed
+- **"Never" in the publish-state filter leaves locked releases out**, so it
+  lists only what you still mean to publish.
+
 ## 0.16.0 — 2026-12-08
 
 ### Added

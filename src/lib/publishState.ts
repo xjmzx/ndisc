@@ -1,4 +1,4 @@
-import type { PublishState } from "./tauri";
+import type { PublishState, PublishStateFilter } from "./tauri";
 
 // The four-state Nostr publish lifecycle, as a single shared vocabulary so the
 // filter control, the row indicator dot, and the publish/unpublish confirm copy
@@ -51,4 +51,20 @@ export function publishStateOf(r: {
 
 export function publishStateMeta(s: PublishState): PublishStateMeta {
   return PUBLISH_STATES.find((x) => x.value === s) ?? PUBLISH_STATES[0];
+}
+
+/** The filter's fifth choice. Not a state: a locked release still has one
+ *  (usually never), and its own dot keeps showing it. */
+export const LOCKED_FILTER = {
+  value: "locked" as const,
+  label: "Locked",
+  desc: "in a locked collection: never published, whatever its state",
+};
+
+/** Label and description for a publish-state filter value. */
+export function publishFilterMeta(v: PublishStateFilter): { label: string; desc: string } {
+  if (v === "locked") return LOCKED_FILTER;
+  const m = publishStateMeta(v);
+  if (v === "never") return { ...m, desc: `${m.desc} (locked releases left out)` };
+  return m;
 }
