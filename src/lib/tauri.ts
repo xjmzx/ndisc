@@ -872,6 +872,10 @@ export interface LibraryScanSummary {
   noAudio: number;
   noPath: number;
   orphans: OrphanInfo[];
+  /** Under a library root whose folder isn't there: left unread, and not
+   *  orphans. */
+  unmounted: number;
+  unmountedByRoot: Record<string, number>;
   errors: string[];
 }
 
@@ -891,14 +895,21 @@ export interface LibraryRoot {
   collection: string | null;
   category: string | null;
   primary: boolean;
+  /** The folder is there now. */
+  exists: boolean;
+  /** The collection's lock, or null when it doesn't exist yet (it is made,
+   *  locked, on the first release found). */
+  collectionLocked: boolean | null;
 }
 
 export interface RootScan {
   name: string;
   path: string;
   primary: boolean;
-  /** The folder wasn't there; nothing was imported from it. */
+  /** The folder wasn't there; nothing was imported from it, and its
+   *  releases weren't read (`unmounted`). */
   missing: boolean;
+  unmounted: number;
   imported: number;
   skipped: number;
   ignored: number;
@@ -919,6 +930,8 @@ export interface LibraryReconcileSummary {
   orphaned: number;
   noAudio: number;
   orphans: OrphanInfo[];
+  /** Releases under a missing root, left unread. */
+  unmounted: number;
   errors: string[];
   scannedAt: number;
 }

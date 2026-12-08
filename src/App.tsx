@@ -704,6 +704,7 @@ export default function App() {
             {enrich.active && <DiscogsEnrichPanel enrich={enrich} />}
             <ReleaseList
               reloadKey={reloadKey}
+              onLibraryChanged={() => setReloadKey((k) => k + 1)}
               selected={selected}
               onSelect={selectRelease}
               onFilterChange={setFilterContext}

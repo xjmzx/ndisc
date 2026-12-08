@@ -8,6 +8,7 @@ import {
   Film,
   MicVocal,
   FolderCog,
+  FolderPlus,
   FolderX,
   ImageDown,
   Image as ImageIcon,
@@ -87,6 +88,7 @@ import {
   type GenreFilter,
   type LabelFilter,
   type LibraryReconcileSummary,
+  type LibraryRoot,
   type LibraryScanSummary,
   type OrphanEvent,
   type OrphanInfo,
@@ -172,6 +174,9 @@ export interface FilterContext {
 
 interface Props {
   reloadKey: number;
+  /** The catalogue changed underneath the app (a rescan added or re-read
+   *  releases): the header's counts and "last scanned" must refetch. */
+  onLibraryChanged?: () => void;
   onSelect: (r: Release) => void;
   selected: Release | null;
   onFilterChange?: (ctx: FilterContext) => void;
@@ -210,6 +215,7 @@ function indexBucket(artist: string | null | undefined): string {
 
 export function ReleaseList({
   reloadKey,
+  onLibraryChanged,
   onSelect,
   selected,
   onFilterChange,
@@ -258,14 +264,23 @@ export function ReleaseList({
   // Which maintenance group's dialog is open (the ⋮ menu lists groups).
   const [maintGroup, setMaintGroup] = useState<MaintGroupId | null>(null);
   // The library root, shown in the Library folder dialog. Read when that
-  // dialog opens and after it is changed there.
+  // dialog opens and after it is changed there. The extra roots come from
+  // the suite's roots.json and are shown read-only beneath it.
   const [libraryRoot, setLibraryRootShown] = useState<string | null>(null);
+  const [extraRoots, setExtraRoots] = useState<LibraryRoot[]>([]);
+  const [mainRootExists, setMainRootExists] = useState(true);
   useEffect(() => {
     if (maintGroup !== "disk") return;
     getLibraryRoot()
       .then((r) => setLibraryRootShown(r ?? null))
       .catch(() => setLibraryRootShown(null));
-  }, [maintGroup]);
+    getLibraryRoots()
+      .then((rs) => {
+        setExtraRoots(rs.filter((r) => !r.primary));
+        setMainRootExists(rs.find((r) => r.primary)?.exists ?? true);
+      })
+      .catch(() => setExtraRoots([]));
+  }, [maintGroup, libraryRoot]);
 
   // Scroll container, for the index-rail jump-to-letter chevrons.
   const listRef = useRef<HTMLUListElement>(null);
@@ -1246,6 +1261,7 @@ export function ReleaseList({
         const data = await reconcileLibrary();
         setOpSummary({ kind: "reconcileDisk", data });
         await reload();
+        onLibraryChanged?.();
       } catch (e) {
         setError(String(e));
       } finally {
@@ -1335,6 +1351,7 @@ export function ReleaseList({
         setOpSummary({ kind: "scan", data });
       }
       await reload();
+      onLibraryChanged?.();
     } catch (e) {
       setError(String(e));
     } finally {
@@ -1411,6 +1428,7 @@ export function ReleaseList({
       });
       await decrementOrphaned().catch(() => {});
       await reload();
+      onLibraryChanged?.();
     } catch (err) {
       setError(String(err));
     }
@@ -1465,6 +1483,7 @@ export function ReleaseList({
       });
       await decrementOrphaned().catch(() => {});
       await reload();
+      onLibraryChanged?.();
     } catch (err) {
       setError(String(err));
     }
@@ -1905,6 +1924,11 @@ export function ReleaseList({
                     >
                       {libraryRoot ?? "not set"}
                     </div>
+                    {libraryRoot && !mainRootExists && (
+                      <div className="text-[11px] text-warn">
+                        not found (a drive not mounted?)
+                      </div>
+                    )}
                   </div>
                   <button
                     onClick={setLibraryFolder}
@@ -1916,6 +1940,53 @@ export function ReleaseList({
                     Change…
                   </button>
                 </div>
+                {extraRoots.map((r) => (
+                  <div
+                    key={`${r.name}:${r.path}`}
+                    className="flex items-center gap-3 rounded-md px-3 py-2"
+                  >
+                    <span className="shrink-0 text-muted">
+                      <FolderPlus size={14} />
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <div className="text-xs text-fg">
+                        Also scanned{" "}
+                        <span className="text-muted font-mono">{r.name}</span>
+                      </div>
+                      <div
+                        className="text-[11px] text-muted font-mono truncate"
+                        title={r.path}
+                      >
+                        {r.path}
+                      </div>
+                      <div
+                        className={cn(
+                          "text-[11px]",
+                          r.exists ? "text-muted" : "text-warn",
+                        )}
+                      >
+                        {!r.exists
+                          ? "not found (a drive not mounted?) · skipped by the rescan"
+                          : r.collection
+                            ? `new releases filed in ${r.collection}` +
+                              (r.collectionLocked === false
+                                ? " · not locked, can publish"
+                                : " · locked, never published") +
+                              (r.category ? ` · category ${r.category}` : "")
+                            : r.category
+                              ? `category ${r.category}`
+                              : "not filed"}
+                      </div>
+                    </div>
+                  </div>
+                ))}
+                {extraRoots.length > 0 && (
+                  <div className="px-3 text-[11px] text-muted">
+                    Extra folders are set in{" "}
+                    <span className="font-mono">roots.json</span>, shared with
+                    the other suite apps.
+                  </div>
+                )}
                 <div className="flex items-center gap-3 rounded-md px-3 py-2">
                   <span className="shrink-0 text-muted">
                     <FolderX size={14} />
@@ -2251,6 +2322,21 @@ export function ReleaseList({
                     <span className="font-mono">{opSummary.data.noAudio}</span>
                   </span>
                 )}
+                {opSummary.data.unmounted > 0 && (
+                  <span
+                    className="text-warn"
+                    title={
+                      "Their library folder isn't there (is the drive mounted?). " +
+                      "They weren't read and aren't orphans: " +
+                      Object.entries(opSummary.data.unmountedByRoot)
+                        .map(([name, n]) => `${name} ${n}`)
+                        .join(", ")
+                    }
+                  >
+                    not mounted{" "}
+                    <span className="font-mono">{opSummary.data.unmounted}</span>
+                  </span>
+                )}
               </>
             )}
             {opSummary.kind === "reconcileDisk" && (
@@ -2300,9 +2386,21 @@ export function ReleaseList({
                       <span
                         key={r.name}
                         className="text-warn"
-                        title={`${r.path} isn't there (is the drive mounted?). Nothing was imported from it.`}
+                        title={
+                          `${r.path} isn't there (is the drive mounted?). ` +
+                          "Nothing was imported from it" +
+                          (r.unmounted > 0
+                            ? `, and its ${r.unmounted} release${r.unmounted === 1 ? " was" : "s were"} left unread, not marked as orphans.`
+                            : ".")
+                        }
                       >
-                        {r.name} missing
+                        {r.name} not mounted
+                        {r.unmounted > 0 && (
+                          <>
+                            {" "}
+                            <span className="font-mono">{r.unmounted}</span>
+                          </>
+                        )}
                       </span>
                     ) : (
                       <span

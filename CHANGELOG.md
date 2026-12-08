@@ -37,6 +37,24 @@ wave; an app-only change bumps ndisc alone. See
   summary gets a "new" count per extra root, or "missing" when its folder isn't
   there.
 - `catalogue.json` gains a `roots` map (name → folder) next to `libraryRoot`.
+- **The Library folder dialog lists every folder.** Under the main folder,
+  each extra one shows its name, its path, the collection its new releases go
+  to and whether that collection is locked, or "not found" when its drive
+  isn't mounted.
+- **The startup check covers the extra folders.** A missing one warns, the
+  same as a missing main folder, instead of going unnoticed until a rescan.
+  It has no *Fix* button, because the fix is to mount the drive (or change
+  `roots.json`), not to pick a new main folder.
+
+### Fixed
+- **An unmounted drive no longer turns its releases into orphans.** Rescan
+  and *Re-read tags & art* leave releases under a missing library folder
+  unread and count them as "not mounted". They used to be listed as orphans,
+  each with a Delete button. This applies to the main folder too, for
+  *Re-read tags & art*.
+- **The header counts and "scanned … ago" update after a rescan.** They
+  stayed stale until something else refreshed them. The same goes for fixing
+  or deleting an orphan.
 
 ### Changed
 - Trashing an ignored folder, or a release's folder, is allowed inside any

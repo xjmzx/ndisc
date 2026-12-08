@@ -14,6 +14,7 @@ import {
   checkDiscogsToken,
   getDiscogsTokenStatus,
   getLibraryRoot,
+  getLibraryRoots,
   getNpub,
   importDiscogsCsv,
   importAppleXml,
@@ -178,6 +179,10 @@ interface Row {
   label: string;
   state: RowState;
   detail: string;
+  /** No in-app fix: the Fix panel would be the wrong action (a missing extra
+   *  library root is fixed by mounting its drive, not by picking the main
+   *  folder). */
+  noFix?: boolean;
 }
 
 const ROW_LABELS: Record<RowId, string> = {
@@ -218,8 +223,8 @@ function StartupCheck({
   const [fixing, setFixing] = useState<RowId | null>(null);
   const firstRun = useRef(true);
 
-  function set(id: RowId, state: RowState, detail: string) {
-    setRows((rs) => rs.map((r) => (r.id === id ? { ...r, state, detail } : r)));
+  function set(id: RowId, state: RowState, detail: string, noFix = false) {
+    setRows((rs) => rs.map((r) => (r.id === id ? { ...r, state, detail, noFix } : r)));
   }
 
   async function finish() {
@@ -234,9 +239,9 @@ function StartupCheck({
     setRows((rs) => rs.map((r) => ({ ...r, state: "pending", detail: "" })));
     const s = await startupStatus().catch(() => initialStatus);
     const results: Record<RowId, RowState> = {} as Record<RowId, RowState>;
-    const put = (id: RowId, st: RowState, d: string) => {
+    const put = (id: RowId, st: RowState, d: string, noFix = false) => {
       results[id] = st;
-      set(id, st, d);
+      set(id, st, d, noFix);
     };
 
     // 1. Database
@@ -257,10 +262,29 @@ function StartupCheck({
 
     await pace();
 
-    // 2. Library folder
-    if (s.libraryRoot && s.libraryRootExists) put("library", "ok", s.libraryRoot);
-    else if (s.libraryRoot) put("library", "warn", `Not found: ${s.libraryRoot} (a drive not mounted?)`);
-    else put("library", "warn", "Not set");
+    // 2. Library folder, plus any extra roots from the suite's roots.json
+    // (library-roots design). A missing extra root warns like the main one:
+    // its releases would otherwise go unchecked until a rescan says so.
+    const extra = (await getLibraryRoots().catch(() => [])).filter((r) => !r.primary);
+    const gone = extra.filter((r) => !r.exists);
+    const also = extra.length
+      ? ` · also ${extra.map((r) => r.path).join(", ")}`
+      : "";
+    if (s.libraryRoot && !s.libraryRootExists) {
+      put("library", "warn", `Not found: ${s.libraryRoot} (a drive not mounted?)`);
+    } else if (!s.libraryRoot) {
+      put("library", "warn", "Not set");
+    } else if (gone.length) {
+      put(
+        "library",
+        "warn",
+        `Not found: ${gone.map((r) => `${r.path} (${r.name})`).join(", ")} — a drive not mounted? ` +
+          "Mount it, or change the folder in roots.json. Its releases are left alone until then.",
+        true,
+      );
+    } else {
+      put("library", "ok", s.libraryRoot + also);
+    }
 
     await pace();
 
@@ -356,7 +380,7 @@ function StartupCheck({
                   </div>
                 )}
               </div>
-              {!running && (r.state === "warn" || r.state === "fail") && r.id !== "catalogue" && (
+              {!running && (r.state === "warn" || r.state === "fail") && r.id !== "catalogue" && !r.noFix && (
                 <button
                   onClick={() => setFixing(fixing === r.id ? null : r.id)}
                   className="shrink-0 px-2 py-0.5 rounded-md text-[11px] bg-surface hover:bg-surfaceHover"

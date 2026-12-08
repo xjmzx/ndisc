@@ -672,10 +672,46 @@ fn apply_root_to_new_release(
     Ok(())
 }
 
-/// Every discovery root, for the UI (rescan prompt and startup check).
+/// A discovery root as the UI shows it.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LibraryRootView {
+    #[serde(flatten)]
+    pub root: LibraryRoot,
+    /// The folder is there now.
+    pub exists: bool,
+    /// The root's collection: Some(locked) when it exists, None when it
+    /// doesn't yet (it is created, locked, on the first release found).
+    pub collection_locked: Option<bool>,
+}
+
+/// Every discovery root, for the UI (rescan prompt, Library folder dialog,
+/// startup check).
 #[tauri::command]
-fn get_library_roots(app: tauri::AppHandle) -> Vec<LibraryRoot> {
+fn get_library_roots(app: tauri::AppHandle) -> Vec<LibraryRootView> {
+    let conn = open(&app).ok();
     discovery_roots(&app)
+        .into_iter()
+        .map(|root| {
+            let exists = Path::new(root.path.trim()).is_dir();
+            let collection_locked = match (&conn, &root.collection) {
+                (Some(c), Some(name)) => c
+                    .query_row(
+                        "SELECT locked FROM collections
+                          WHERE retired = 0 AND LOWER(TRIM(name)) = LOWER(TRIM(?1))
+                          ORDER BY id LIMIT 1",
+                        params![name],
+                        |r| r.get::<_, i64>(0),
+                    )
+                    .optional()
+                    .ok()
+                    .flatten()
+                    .map(|l| l != 0),
+                _ => None,
+            };
+            LibraryRootView { root, exists, collection_locked }
+        })
+        .collect()
 }
 
 fn ensure_column(
@@ -5140,6 +5176,12 @@ pub struct LibraryScanSummary {
     pub no_audio: usize,
     pub no_path: usize,
     pub orphans: Vec<OrphanInfo>,
+    /// Releases under a library root whose folder isn't there (an unmounted
+    /// drive). Not read and NOT orphans: with the drive back they are fine,
+    /// and an orphan offers Delete.
+    pub unmounted: usize,
+    /// `unmounted`, by root name.
+    pub unmounted_by_root: BTreeMap<String, usize>,
     pub errors: Vec<String>,
 }
 
@@ -5188,6 +5230,14 @@ fn scan_library_changes_blocking(
         rows.filter_map(|r| r.ok()).collect()
     };
 
+    // Library roots whose folder isn't there. A release under one is skipped,
+    // not read as an orphan (library-roots design § 5).
+    let roots = discovery_roots(&app);
+    let missing: Vec<&LibraryRoot> = roots
+        .iter()
+        .filter(|r| !Path::new(r.path.trim()).is_dir())
+        .collect();
+
     let total = candidates.len();
     let mut summary = LibraryScanSummary {
         scanned: total,
@@ -5199,6 +5249,8 @@ fn scan_library_changes_blocking(
         no_audio: 0,
         no_path: 0,
         orphans: Vec::new(),
+        unmounted: 0,
+        unmounted_by_root: BTreeMap::new(),
         errors: Vec::new(),
     };
     let _ = app.emit("scan:started", total);
@@ -5212,6 +5264,16 @@ fn scan_library_changes_blocking(
                 current_dir: file_path.clone(),
             },
         );
+
+        if !missing.is_empty() {
+            if let Some(root) = root_for_path(&roots, file_path) {
+                if missing.iter().any(|m| m.name == root.name && m.path == root.path) {
+                    summary.unmounted += 1;
+                    *summary.unmounted_by_root.entry(root.name.clone()).or_default() += 1;
+                    continue;
+                }
+            }
+        }
 
         match refresh_release_inner(app.clone(), *release_id, false) {
             Ok(result) => {
@@ -5230,7 +5292,7 @@ fn scan_library_changes_blocking(
                 // but it is not "unchanged" either, because there IS something
                 // for the user to look at. Counted only in `drifted`, so the
                 // buckets partition: refreshed + drifted + no_changes +
-                // orphaned + no_audio + no_path == scanned.
+                // orphaned + no_audio + no_path + unmounted == scanned.
                 "drift" => {}
                 "no_changes" => summary.no_changes += 1,
                 "missing_path" => {
@@ -5263,8 +5325,11 @@ pub struct RootScan {
     pub path: String,
     pub primary: bool,
     /// The folder isn't there (a drive not mounted?). Nothing was imported
-    /// from it; its releases are still refreshed, and read as orphans.
+    /// from it, and its releases were not read (`unmounted`), so none of them
+    /// is reported as an orphan.
     pub missing: bool,
+    /// Releases under this root left unread because its folder is missing.
+    pub unmounted: usize,
     pub imported: usize,
     pub skipped: usize,
     pub ignored: usize,
@@ -5294,6 +5359,8 @@ pub struct LibraryReconcileSummary {
     pub orphaned: usize,
     pub no_audio: usize,
     pub orphans: Vec<OrphanInfo>,
+    /// Releases under a missing root, left unread (see `RootScan.unmounted`).
+    pub unmounted: usize,
     pub errors: Vec<String>,
     /// Unix seconds this reconcile completed (also persisted to config).
     pub scanned_at: i64,
@@ -5344,6 +5411,7 @@ fn reconcile_library_blocking(
             skipped: import.skipped,
             ignored: import.ignored,
             filed: import.filed,
+            unmounted: 0,
             collection: p.collection.clone(),
         });
     }
@@ -5357,14 +5425,13 @@ fn reconcile_library_blocking(
             skipped: 0,
             ignored: 0,
             filed: 0,
+            unmounted: 0,
             collection: r.collection.clone(),
         };
         if !Path::new(r.path.trim()).is_dir() {
+            // Reported by `missing` (and the UI's "not mounted" chip), not as
+            // an error: an unmounted drive is a state, not a failure.
             row.missing = true;
-            extra_errors.push(format!(
-                "library root {} ({}) isn't there (is the drive mounted?); skipped",
-                r.name, r.path
-            ));
         } else {
             match import_directory_blocking(app.clone(), r.path.clone()) {
                 Ok(s) => {
@@ -5384,6 +5451,9 @@ fn reconcile_library_blocking(
     }
     let _ = app.emit("reconcile:phase", "refresh");
     let scan = scan_library_changes_blocking(app.clone())?;
+    for row in roots_scanned.iter_mut() {
+        row.unmounted = scan.unmounted_by_root.get(&row.name).copied().unwrap_or(0);
+    }
 
     let scanned_at = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -5416,6 +5486,7 @@ fn reconcile_library_blocking(
         orphaned: scan.orphaned,
         no_audio: scan.no_audio,
         orphans: scan.orphans,
+        unmounted: scan.unmounted,
         errors,
         scanned_at,
     })
