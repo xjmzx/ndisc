@@ -468,6 +468,216 @@ fn library_root(app: &tauri::AppHandle) -> Result<String, String> {
         .ok_or_else(|| "no library root set and no local file paths to derive one from".into())
 }
 
+// ---------------------------------------------------------------------------
+// Suite library roots (docs/library-roots-design-2026-12-08.md)
+//
+// `library_root()` above stays the PRIMARY root: the one folder assignment,
+// `_labels` and the manifests' `libraryRoot` mean. Extra discovery roots come
+// from the suite's shared `roots.json` (the terrain model, also read by
+// nsmpl): every `type: "source"` root whose path isn't the primary's is
+// scanned too. With no roots.json, or none of it usable, the list is just the
+// primary, so a box without the file behaves exactly as before.
+//
+// A root may name a `collection`: releases discovered under it are filed into
+// that collection in the same transaction that inserts them, so they are never
+// for a moment unfiled. A new collection is locked, so this is what keeps a
+// folder of mixes local. `category` sets the release's category on import.
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Deserialize, Default)]
+struct SuiteRootEntry {
+    #[serde(rename = "type", default)]
+    kind: Option<String>,
+    #[serde(default)]
+    paths: Vec<String>,
+    #[serde(default)]
+    collection: Option<String>,
+    #[serde(default)]
+    category: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct SuiteRootsManifest {
+    #[serde(default)]
+    roots: BTreeMap<String, SuiteRootEntry>,
+}
+
+/// One folder library discovery walks.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct LibraryRoot {
+    /// The roots.json name, or `music` for a primary that roots.json doesn't name.
+    pub name: String,
+    pub path: String,
+    /// Collection new releases under this root are filed into.
+    pub collection: Option<String>,
+    /// Category new releases under this root get.
+    pub category: Option<String>,
+    /// The configured `libraryRoot` (see `library_root`).
+    pub primary: bool,
+}
+
+/// Config counterpart of `suite_shared_dir`: where `roots.json` lives. Must
+/// resolve exactly as nsmpl's `suite_config_dir` does.
+fn suite_config_dir() -> Result<PathBuf, String> {
+    #[cfg(windows)]
+    {
+        let base =
+            std::env::var("LOCALAPPDATA").map_err(|e| format!("LOCALAPPDATA: {e}"))?;
+        Ok(PathBuf::from(base).join("ndisc-suite"))
+    }
+    #[cfg(not(windows))]
+    {
+        let home = std::env::var("HOME").map_err(|e| format!("HOME: {e}"))?;
+        Ok(PathBuf::from(home).join(".config/ndisc-suite"))
+    }
+}
+
+/// Tolerant, like nsmpl's reader: a missing or malformed file is "no extra
+/// roots", never an error.
+fn load_suite_roots() -> SuiteRootsManifest {
+    suite_config_dir()
+        .ok()
+        .and_then(|d| std::fs::read_to_string(d.join("roots.json")).ok())
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default()
+}
+
+fn non_empty(s: &Option<String>) -> Option<String> {
+    s.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned)
+}
+
+/// The discovery roots, primary first. Pure, so it can be tested without disk.
+/// A source path inside (or equal to) one already listed is skipped, since
+/// walking the outer one finds it anyway and a release must not import twice.
+fn discovery_roots_from(primary: Option<&str>, manifest: &SuiteRootsManifest) -> Vec<LibraryRoot> {
+    let norm = |p: &str| PathBuf::from(p.trim().trim_end_matches(['/', '\\']));
+    let mut out: Vec<LibraryRoot> = Vec::new();
+    if let Some(p) = primary.map(str::trim).filter(|p| !p.is_empty()) {
+        let pp = norm(p);
+        // Take the roots.json entry that names this same folder, if any.
+        let named = manifest.roots.iter().find(|(_, e)| {
+            e.kind.as_deref() == Some("source") && e.paths.iter().any(|x| norm(x) == pp)
+        });
+        out.push(LibraryRoot {
+            name: named.map(|(n, _)| n.clone()).unwrap_or_else(|| "music".into()),
+            path: p.to_owned(),
+            collection: named.and_then(|(_, e)| non_empty(&e.collection)),
+            category: named.and_then(|(_, e)| non_empty(&e.category)),
+            primary: true,
+        });
+    }
+    for (name, e) in &manifest.roots {
+        if e.kind.as_deref() != Some("source") {
+            continue;
+        }
+        for raw in &e.paths {
+            let path = raw.trim();
+            if path.is_empty() {
+                continue;
+            }
+            let pp = norm(path);
+            if out.iter().any(|r| pp.starts_with(norm(&r.path))) {
+                continue;
+            }
+            out.push(LibraryRoot {
+                name: name.clone(),
+                path: path.to_owned(),
+                collection: non_empty(&e.collection),
+                category: non_empty(&e.category),
+                primary: false,
+            });
+        }
+    }
+    out
+}
+
+fn discovery_roots(app: &tauri::AppHandle) -> Vec<LibraryRoot> {
+    let primary = library_root(app).ok();
+    discovery_roots_from(primary.as_deref(), &load_suite_roots())
+}
+
+/// The root `path` lives under, by deepest match (component-wise, so
+/// `/data/music_mixes` is never under `/data/music`).
+fn root_for_path<'a>(roots: &'a [LibraryRoot], path: &str) -> Option<&'a LibraryRoot> {
+    let p = Path::new(path);
+    roots
+        .iter()
+        .filter(|r| p.starts_with(Path::new(r.path.trim())))
+        .max_by_key(|r| Path::new(r.path.trim()).components().count())
+}
+
+/// Every discovery root that exists, canonicalised, for the trash guards.
+fn canonical_roots(app: &tauri::AppHandle) -> Vec<PathBuf> {
+    discovery_roots(app)
+        .iter()
+        .filter_map(|r| PathBuf::from(r.path.trim()).canonicalize().ok())
+        .collect()
+}
+
+/// The open collection called `name` (case ignored), created if there is none.
+/// Created means locked (see `collection_create`).
+fn collection_for_filing(conn: &Connection, name: &str) -> Result<i64, String> {
+    let found: Option<i64> = conn
+        .query_row(
+            "SELECT id FROM collections
+              WHERE retired = 0 AND LOWER(TRIM(name)) = LOWER(TRIM(?1))
+              ORDER BY id LIMIT 1",
+            params![name],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?;
+    match found {
+        Some(id) => Ok(id),
+        None => Ok(collection_create(
+            conn,
+            name,
+            Some("Filed automatically from a library root in roots.json."),
+        )?
+        .id),
+    }
+}
+
+/// Apply a root's `collection` and `category` to a release that was just
+/// imported under it.
+fn apply_root_to_new_release(
+    conn: &Connection,
+    root: &LibraryRoot,
+    release_id: i64,
+    collection_ids: &mut HashMap<String, i64>,
+) -> Result<(), String> {
+    if let Some(cat) = &root.category {
+        conn.execute(
+            "UPDATE releases SET category = ?1 WHERE id = ?2",
+            params![cat, release_id],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    if let Some(name) = &root.collection {
+        let id = match collection_ids.get(name) {
+            Some(id) => *id,
+            None => {
+                let id = collection_for_filing(conn, name)?;
+                collection_ids.insert(name.clone(), id);
+                id
+            }
+        };
+        conn.execute(
+            "INSERT OR IGNORE INTO release_collections (release_id, collection_id) VALUES (?1, ?2)",
+            params![release_id, id],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// Every discovery root, for the UI (rescan prompt and startup check).
+#[tauri::command]
+fn get_library_roots(app: tauri::AppHandle) -> Vec<LibraryRoot> {
+    discovery_roots(&app)
+}
+
 fn ensure_column(
     conn: &Connection,
     table: &str,
@@ -5048,9 +5258,28 @@ fn scan_library_changes_blocking(
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct RootScan {
+    pub name: String,
+    pub path: String,
+    pub primary: bool,
+    /// The folder isn't there (a drive not mounted?). Nothing was imported
+    /// from it; its releases are still refreshed, and read as orphans.
+    pub missing: bool,
+    pub imported: usize,
+    pub skipped: usize,
+    pub ignored: usize,
+    /// New releases filed into the root's collection.
+    pub filed: usize,
+    pub collection: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct LibraryReconcileSummary {
-    /// The root that was reconciled against (resolved from config or derived).
+    /// The primary root that was reconciled against (resolved from config or
+    /// derived). `roots` has every root, this one first.
     pub root: String,
+    pub roots: Vec<RootScan>,
     // Discovery phase (import_directory) — new album folders found on disk.
     pub imported: usize,
     pub skipped: usize,
@@ -5097,7 +5326,62 @@ fn reconcile_library_blocking(
     };
 
     let _ = app.emit("reconcile:phase", "discover");
+    // The primary is an error if it's missing, as before. Extra roots from
+    // roots.json are reported and skipped when missing, so an unmounted mixes
+    // drive never stops the main library from scanning.
     let import = import_directory_blocking(app.clone(), root.clone())?;
+    let mut roots_scanned: Vec<RootScan> = Vec::new();
+    let all_roots = discovery_roots_from(Some(&root), &load_suite_roots());
+    let mut extra_errors: Vec<String> = Vec::new();
+    let (mut imported, mut skipped, mut ignored) = (import.imported, import.skipped, import.ignored);
+    if let Some(p) = all_roots.first() {
+        roots_scanned.push(RootScan {
+            name: p.name.clone(),
+            path: p.path.clone(),
+            primary: true,
+            missing: false,
+            imported: import.imported,
+            skipped: import.skipped,
+            ignored: import.ignored,
+            filed: import.filed,
+            collection: p.collection.clone(),
+        });
+    }
+    for r in all_roots.iter().skip(1) {
+        let mut row = RootScan {
+            name: r.name.clone(),
+            path: r.path.clone(),
+            primary: false,
+            missing: false,
+            imported: 0,
+            skipped: 0,
+            ignored: 0,
+            filed: 0,
+            collection: r.collection.clone(),
+        };
+        if !Path::new(r.path.trim()).is_dir() {
+            row.missing = true;
+            extra_errors.push(format!(
+                "library root {} ({}) isn't there (is the drive mounted?); skipped",
+                r.name, r.path
+            ));
+        } else {
+            match import_directory_blocking(app.clone(), r.path.clone()) {
+                Ok(s) => {
+                    row.imported = s.imported;
+                    row.skipped = s.skipped;
+                    row.ignored = s.ignored;
+                    row.filed = s.filed;
+                    imported += s.imported;
+                    skipped += s.skipped;
+                    ignored += s.ignored;
+                    extra_errors.extend(s.errors);
+                }
+                Err(e) => extra_errors.push(format!("library root {}: {e}", r.name)),
+            }
+        }
+        roots_scanned.push(row);
+    }
     let _ = app.emit("reconcile:phase", "refresh");
     let scan = scan_library_changes_blocking(app.clone())?;
 
@@ -5107,6 +5391,7 @@ fn reconcile_library_blocking(
         .unwrap_or(0);
 
     let mut errors = import.errors;
+    errors.extend(extra_errors);
     errors.extend(scan.errors);
 
     write_config_patch(
@@ -5120,9 +5405,10 @@ fn reconcile_library_blocking(
 
     Ok(LibraryReconcileSummary {
         root,
-        imported: import.imported,
-        skipped: import.skipped,
-        ignored: import.ignored,
+        roots: roots_scanned,
+        imported,
+        skipped,
+        ignored,
         refreshed: scan.refreshed,
         drifted: scan.drifted,
         drifts: scan.drifts,
@@ -5234,6 +5520,9 @@ pub struct CatalogueManifest {
     pub version: u32,
     pub generated_at: i64,
     pub library_root: Option<String>,
+    /// Every library root by name (roots.json name, or `music`) → path. The
+    /// primary is also `libraryRoot`, kept for older readers.
+    pub roots: BTreeMap<String, String>,
     pub releases: Vec<CatalogueRelease>,
 }
 
@@ -5243,6 +5532,7 @@ fn write_catalogue_manifest(
     conn: &rusqlite::Connection,
     dir: &std::path::Path,
     library_root: Option<String>,
+    roots: &[LibraryRoot],
 ) -> Result<usize, String> {
     let mut stmt = conn
         .prepare(
@@ -5277,6 +5567,10 @@ fn write_catalogue_manifest(
             .map(|d| d.as_secs() as i64)
             .unwrap_or(0),
         library_root,
+        roots: roots
+            .iter()
+            .map(|r| (r.name.clone(), r.path.clone()))
+            .collect(),
         releases,
     };
     let path = dir.join("catalogue.json");
@@ -5420,7 +5714,7 @@ fn write_published_manifest(app: &tauri::AppHandle) -> Result<ManifestSummary, S
 
     // Refresh the sibling catalogue export in the same action, so the two suite
     // manifests never drift apart. Consumers: nplay (label filter).
-    write_catalogue_manifest(&conn, &dir, library_root)?;
+    write_catalogue_manifest(&conn, &dir, library_root, &discovery_roots(&app))?;
 
     Ok(ManifestSummary {
         path: path.to_string_lossy().to_string(),
@@ -5529,9 +5823,13 @@ fn inspect_release_path(
             notes.push("that is your home directory, not a release folder".into());
         }
     }
-    if let Ok(root) = library_root(&app) {
-        if !root.trim().is_empty() && !p.starts_with(PathBuf::from(&root)) {
-            notes.push(format!("outside the library root ({root})"));
+    let roots = discovery_roots(&app);
+    if !roots.is_empty() && root_for_path(&roots, trimmed).is_none() {
+        let names: Vec<&str> = roots.iter().map(|r| r.path.as_str()).collect();
+        if names.len() == 1 {
+            notes.push(format!("outside the library root ({})", names[0]));
+        } else {
+            notes.push(format!("outside the library roots ({})", names.join(", ")));
         }
     }
     let audio = std::fs::read_dir(&p)
@@ -9302,14 +9600,17 @@ fn guard_library_dir(
     if !target.is_dir() {
         return Err(format!("not a directory: {}", target.display()));
     }
-    let root = PathBuf::from(library_root(app)?)
-        .canonicalize()
-        .map_err(|e| format!("library root: {e}"))?;
-    if !target.starts_with(&root) {
+    // Inside ANY library root (the primary or one from roots.json).
+    let roots = canonical_roots(app);
+    if roots.is_empty() {
+        return Err("library root: no library folder is set, or none is there".into());
+    }
+    if !roots.iter().any(|root| target.starts_with(root)) {
+        let names: Vec<String> = roots.iter().map(|r| r.display().to_string()).collect();
         return Err(format!(
-            "refused: {} is outside the library root {}",
+            "refused: {} is outside the library roots ({})",
             target.display(),
-            root.display()
+            names.join(", ")
         ));
     }
     let mut files = 0usize;
@@ -9554,11 +9855,8 @@ fn check_ignored_folder_trashable(
         return Err(format!("{path} is not an ignored folder"));
     }
     let (target, files, bytes) = guard_library_dir(&app, path)?;
-    let root = PathBuf::from(library_root(&app)?)
-        .canonicalize()
-        .map_err(|e| format!("library root: {e}"))?;
-    if target == root {
-        return Err("refused: that is the library root itself".into());
+    if canonical_roots(&app).iter().any(|root| *root == target) {
+        return Err("refused: that is a library root itself".into());
     }
     let mut stmt = conn
         .prepare("SELECT id, file_path FROM releases WHERE file_path IS NOT NULL AND file_path <> ''")
@@ -9595,6 +9893,13 @@ async fn clear_missing_ignored_folders(app: tauri::AppHandle) -> Result<usize, S
                 root
             ));
         }
+        // The same guard per extra root: folders under a root that isn't
+        // there are kept, not read as gone.
+        let missing_roots: Vec<PathBuf> = discovery_roots(&app)
+            .iter()
+            .filter(|r| !r.primary && !Path::new(r.path.trim()).is_dir())
+            .map(|r| PathBuf::from(r.path.trim()))
+            .collect();
         let conn = open(&app)?;
         let paths: Vec<String> = conn
             .prepare("SELECT path FROM merged_paths WHERE trashed = 0")
@@ -9603,6 +9908,7 @@ async fn clear_missing_ignored_folders(app: tauri::AppHandle) -> Result<usize, S
             .map_err(|e| e.to_string())?
             .filter_map(|r| r.ok())
             .filter(|p| !Path::new(p).is_dir())
+            .filter(|p| !missing_roots.iter().any(|m| Path::new(p).starts_with(m)))
             .collect();
         for p in &paths {
             conn.execute("DELETE FROM merged_paths WHERE path = ?1", params![p])
@@ -13720,6 +14026,8 @@ pub struct ImportSummary {
     /// Held back by a `merged_paths` row (deleted-and-ignored or a resolved
     /// duplicate). Counted apart from `skipped` so a hidden folder is visible.
     pub ignored: usize,
+    /// New releases filed into a collection named by their library root.
+    pub filed: usize,
     pub errors: Vec<String>,
 }
 
@@ -13994,8 +14302,17 @@ fn import_directory_blocking(app: tauri::AppHandle, root: String) -> Result<Impo
         imported: 0,
         skipped: 0,
         ignored: 0,
+        filed: 0,
         errors: Vec::new(),
     };
+    // Roots that file or categorise what they discover (library-roots design).
+    // Read once; resolved per folder by deepest match, so this holds for the
+    // "Import folder…" path as well as for a rescan.
+    let roots: Vec<LibraryRoot> = discovery_roots(&app)
+        .into_iter()
+        .filter(|r| r.collection.is_some() || r.category.is_some())
+        .collect();
+    let mut collection_ids: HashMap<String, i64> = HashMap::new();
 
     let _ = app.emit("import:started", total);
 
@@ -14103,7 +14420,20 @@ fn import_directory_blocking(app: tauri::AppHandle, root: String) -> Result<Impo
                 disc_total,
             ],
         ) {
-            Ok(_) => summary.imported += 1,
+            Ok(_) => {
+                summary.imported += 1;
+                // A failure here aborts the whole import (the transaction rolls
+                // back): a release from a locked root must never land unfiled,
+                // because unfiled is publishable.
+                if let Some(root) = root_for_path(&roots, &dir_str) {
+                    let id = tx.last_insert_rowid();
+                    apply_root_to_new_release(&tx, root, id, &mut collection_ids)
+                        .map_err(|e| format!("{}: filing into {}: {e}", dir.display(), root.name))?;
+                    if root.collection.is_some() {
+                        summary.filed += 1;
+                    }
+                }
+            }
             Err(e) => summary.errors.push(format!("{}: {}", dir.display(), e)),
         }
     }
@@ -14642,6 +14972,7 @@ fn import_discogs_csv(
         imported: 0,
         skipped: 0,
         ignored: 0,
+        filed: 0,
         errors: Vec::new(),
     };
     let _ = app.emit("import:started", total);
@@ -14908,6 +15239,7 @@ fn import_apple_albums(
         imported: 0,
         skipped: 0,
         ignored: 0,
+        filed: 0,
         errors: Vec::new(),
     };
     // Two key sets, because they answer different questions (2026-11-29).
@@ -16326,6 +16658,7 @@ pub fn run() {
             scan_library_changes,
             reconcile_library,
             get_library_root,
+            get_library_roots,
             set_library_root,
             get_library_summary,
             decrement_orphaned,
@@ -17831,6 +18164,123 @@ mod stats {
     }
 }
 
+
+#[cfg(test)]
+mod library_roots_tests {
+    use super::*;
+
+    fn manifest(json: &str) -> SuiteRootsManifest {
+        serde_json::from_str(json).unwrap()
+    }
+
+    const LIVE: &str = r#"{
+      "version": 1,
+      "roots": {
+        "music":       { "type": "source", "paths": ["/data/music"] },
+        "music_clips": { "type": "output", "paths": ["/data/music_clips"], "mirrorOf": "music" },
+        "music_mixes": { "type": "source", "paths": ["/data/music_mixes"],
+                         "collection": "Mixes", "category": "mix" }
+      }
+    }"#;
+
+    #[test]
+    fn primary_first_then_other_source_roots_never_outputs() {
+        let roots = discovery_roots_from(Some("/data/music"), &manifest(LIVE));
+        let got: Vec<(&str, &str, bool)> =
+            roots.iter().map(|r| (r.name.as_str(), r.path.as_str(), r.primary)).collect();
+        assert_eq!(
+            got,
+            vec![("music", "/data/music", true), ("music_mixes", "/data/music_mixes", false)]
+        );
+        assert_eq!(roots[1].collection.as_deref(), Some("Mixes"));
+        assert_eq!(roots[1].category.as_deref(), Some("mix"));
+        assert_eq!(roots[0].collection, None);
+    }
+
+    #[test]
+    fn no_manifest_means_just_the_primary() {
+        let roots = discovery_roots_from(Some("D:\\music"), &SuiteRootsManifest::default());
+        assert_eq!(roots.len(), 1);
+        assert_eq!(roots[0].name, "music");
+        assert!(roots[0].primary);
+        assert!(discovery_roots_from(None, &SuiteRootsManifest::default()).is_empty());
+    }
+
+    #[test]
+    fn a_root_inside_another_is_not_walked_twice() {
+        let m = manifest(
+            r#"{"roots":{
+                "music": {"type":"source","paths":["/data/music/"]},
+                "inner": {"type":"source","paths":["/data/music/Live"]},
+                "typeless": {"paths":["/elsewhere"]}
+            }}"#,
+        );
+        let roots = discovery_roots_from(Some("/data/music"), &m);
+        assert_eq!(roots.len(), 1, "inner is under the primary; typeless is not a source");
+    }
+
+    #[test]
+    fn unknown_keys_and_garbage_are_tolerated() {
+        let m = manifest(r#"{"version":9,"roots":{"x":{"type":"source","paths":["/x"],"future":true}}}"#);
+        assert_eq!(discovery_roots_from(None, &m).len(), 1);
+        let bad: SuiteRootsManifest = serde_json::from_str("not json").unwrap_or_default();
+        assert!(bad.roots.is_empty());
+    }
+
+    #[test]
+    fn deepest_root_wins_and_prefixes_are_component_wise() {
+        let roots = discovery_roots_from(Some("/data/music"), &manifest(LIVE));
+        let at = |p: &str| root_for_path(&roots, p).map(|r| r.name.as_str());
+        assert_eq!(at("/data/music_mixes/SDEM/AMKS_live"), Some("music_mixes"));
+        assert_eq!(at("/data/music/SDEM/Vortices"), Some("music"));
+        assert_eq!(at("/home/x/elsewhere"), None);
+    }
+
+    #[test]
+    fn a_mix_is_filed_into_a_new_locked_collection_and_reuses_it() {
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch(SCHEMA).unwrap();
+        ensure_column(&c, "releases", "category", "TEXT").unwrap();
+        for t in ["One", "Two"] {
+            c.execute("INSERT INTO releases (artist, title) VALUES ('A', ?1)", params![t])
+                .unwrap();
+        }
+        let roots = discovery_roots_from(Some("/data/music"), &manifest(LIVE));
+        let mixes = &roots[1];
+        let mut ids = HashMap::new();
+        apply_root_to_new_release(&c, mixes, 1, &mut ids).unwrap();
+        // A fresh cache still finds the same collection, case ignored.
+        apply_root_to_new_release(&c, mixes, 2, &mut HashMap::new()).unwrap();
+
+        let (n, locked): (i64, i64) = c
+            .query_row("SELECT COUNT(*), MIN(locked) FROM collections", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .unwrap();
+        assert_eq!((n, locked), (1, 1), "one Mixes collection, locked");
+        let filed: i64 = c
+            .query_row("SELECT COUNT(*) FROM release_collections", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(filed, 2);
+        let cat: String = c
+            .query_row("SELECT category FROM releases WHERE id = 2", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(cat, "mix");
+        // And the publish lock sees them.
+        assert_eq!(publish_locks(&c, None).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn the_primary_files_nothing() {
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch(SCHEMA).unwrap();
+        c.execute("INSERT INTO releases (artist, title) VALUES ('A', 'T')", []).unwrap();
+        let roots = discovery_roots_from(Some("/data/music"), &manifest(LIVE));
+        apply_root_to_new_release(&c, &roots[0], 1, &mut HashMap::new()).unwrap();
+        let n: i64 = c.query_row("SELECT COUNT(*) FROM collections", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 0);
+    }
+}
 
 #[cfg(test)]
 mod reconcile_root {

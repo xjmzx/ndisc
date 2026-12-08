@@ -123,6 +123,8 @@ export interface ImportSummary {
   skipped: number;
   /** Held back by an ignored-folder row (see listMergedPaths). */
   ignored: number;
+  /** New releases filed into a collection named by their library root. */
+  filed: number;
   errors: string[];
 }
 
@@ -880,8 +882,33 @@ export async function scanLibraryChanges(): Promise<LibraryScanSummary> {
 // One-click library reconcile: discover new album folders under the root, then
 // refresh every existing release against disk. `root` defaults to the derived
 // common path prefix of all local releases (see get_library_root).
+/** One folder library discovery walks: the primary `libraryRoot`, plus every
+ *  `type: "source"` root in the suite's roots.json. */
+export interface LibraryRoot {
+  name: string;
+  path: string;
+  /** New releases found here are filed into this collection. */
+  collection: string | null;
+  category: string | null;
+  primary: boolean;
+}
+
+export interface RootScan {
+  name: string;
+  path: string;
+  primary: boolean;
+  /** The folder wasn't there; nothing was imported from it. */
+  missing: boolean;
+  imported: number;
+  skipped: number;
+  ignored: number;
+  filed: number;
+  collection: string | null;
+}
+
 export interface LibraryReconcileSummary {
   root: string;
+  roots: RootScan[];
   imported: number;
   skipped: number;
   ignored: number;
@@ -902,6 +929,10 @@ export async function reconcileLibrary(
   return invoke<LibraryReconcileSummary>("reconcile_library", {
     root: root ?? null,
   });
+}
+
+export async function getLibraryRoots(): Promise<LibraryRoot[]> {
+  return invoke<LibraryRoot[]>("get_library_roots");
 }
 
 export async function getLibraryRoot(): Promise<string | null> {

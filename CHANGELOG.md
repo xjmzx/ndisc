@@ -23,6 +23,26 @@ wave; an app-only change bumps ndisc alone. See
 
 ## Unreleased
 
+### Added
+- **More than one library folder.** Rescan now also walks every source root in
+  the suite's `roots.json` (`~/.config/ndisc-suite/roots.json`), not just the
+  library folder. A root that isn't there, such as an unmounted drive, is
+  reported and skipped; the main library still scans. Without the file,
+  nothing changes. Design: `docs/library-roots-design-2026-12-08.md`.
+- **A root can file what it finds.** Give a root a `collection` and new
+  releases found under it are filed into that collection as they are added.
+  If there's no such collection, a locked one is made, so those releases
+  never publish. A `category` sets their category, for example `mix`.
+- The rescan prompt lists every folder and where its releases are filed. The
+  summary gets a "new" count per extra root, or "missing" when its folder isn't
+  there.
+- `catalogue.json` gains a `roots` map (name → folder) next to `libraryRoot`.
+
+### Changed
+- Trashing an ignored folder, or a release's folder, is allowed inside any
+  library root, not just the main one. Clearing missing ignored folders keeps
+  the ones under a root that isn't there, so they aren't read as gone.
+
 ## 0.15.0 — 2026-12-06
 
 ### Added

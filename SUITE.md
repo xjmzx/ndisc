@@ -153,12 +153,19 @@ lives in its own app config dir.
 
 **Where the library lives is recorded two different ways, and only one of them
 can be re-pointed.** `nplay` keeps an explicit **`musicRoot`** in its own app
-config — one editable value. `ndisc` keeps **no root setting at all**: every
-release row stores an absolute `file_path`, with `cover_art_path` and
-`merged_paths` alongside it, all pinned to wherever the library stood when the
-release was catalogued. Both apps therefore agree on the library today by
-coincidence of history rather than by a shared setting, and there is nothing
-that would tell you if they stopped agreeing.
+config — one editable value. `ndisc` keeps a `libraryRoot` in its own config
+(what it scans), but every release row stores an absolute `file_path`, with
+`cover_art_path` and `merged_paths` alongside it, all pinned to wherever the
+library stood when the release was catalogued. Both apps therefore agree on the
+library today by coincidence of history rather than by a shared setting, and
+there is nothing that would tell you if they stopped agreeing.
+
+**Extra library roots (ndisc 0.16.0, 2026-12-08).** ndisc also scans every
+`type: "source"` root in the shared `roots.json` (§ the terrain model, read by
+nsmpl too), and a root can name a `collection` and a `category` for what it
+discovers. That is how a folder of mixes is catalogued but kept local: its
+releases land in a locked collection. nplay and ntree don't read the extra roots
+yet. See `docs/library-roots-design-2026-12-08.md`.
 
 The consequence is asymmetric and only surfaces on the day the library moves,
 or a machine is rebuilt, or a drive letter changes: **`nplay` needs one config

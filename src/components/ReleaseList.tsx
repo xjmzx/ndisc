@@ -47,6 +47,7 @@ import {
   extractEmbeddedCovers,
   findDuplicateGroups,
   getLibraryRoot,
+  getLibraryRoots,
   listReleases,
   lyricsCounts,
   publishByIds,
@@ -1193,8 +1194,20 @@ export function ReleaseList({
         );
         return;
       }
+      // Extra roots from roots.json, each with the collection it files into.
+      const roots = await getLibraryRoots().catch(() => []);
+      const where =
+        roots.length > 1
+          ? roots
+              .map(
+                (r) =>
+                  `${r.path}` +
+                  (r.collection ? `  → filed in ${r.collection}` : ""),
+              )
+              .join("\n")
+          : root;
       const yes = await ask(
-        `Rescan the library folder for changes?\n\n${root}\n\n` +
+        `Rescan the library ${roots.length > 1 ? "folders" : "folder"} for changes?\n\n${where}\n\n` +
           "Phase 1 discovers album folders on disk not yet in the library " +
           "and adds them (existing releases are skipped). Phase 2 re-reads " +
           "every release with a path — recounting tracks and videos, " +
@@ -2280,6 +2293,33 @@ export function ReleaseList({
                     <span className="font-mono">{opSummary.data.noAudio}</span>
                   </span>
                 )}
+                {opSummary.data.roots
+                  .filter((r) => !r.primary)
+                  .map((r) =>
+                    r.missing ? (
+                      <span
+                        key={r.name}
+                        className="text-warn"
+                        title={`${r.path} isn't there (is the drive mounted?). Nothing was imported from it.`}
+                      >
+                        {r.name} missing
+                      </span>
+                    ) : (
+                      <span
+                        key={r.name}
+                        className="text-muted"
+                        title={
+                          `${r.path}` +
+                          (r.collection
+                            ? ` — new releases are filed in ${r.collection}`
+                            : "")
+                        }
+                      >
+                        {r.name} new{" "}
+                        <span className="font-mono">{r.imported}</span>
+                      </span>
+                    ),
+                  )}
                 {opSummary.data.ignored > 0 && (
                   <button
                     onClick={() => setIgnoredOpen(true)}
