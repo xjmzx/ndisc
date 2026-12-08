@@ -23,6 +23,8 @@ wave; an app-only change bumps ndisc alone. See
 
 ## Unreleased
 
+## 0.16.2 — 2026-12-09
+
 ### Added
 - **`catalogue.json` marks locked releases** (`"locked": true`, version 2), so
   ntree can refuse to publish clips of them. It's rewritten after every rescan
