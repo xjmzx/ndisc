@@ -23,6 +23,8 @@ wave; an app-only change bumps ndisc alone. See
 
 ## Unreleased
 
+## 0.16.1 — 2026-12-09
+
 ### Added
 - **A "Locked" choice in the publish-state filter.** It lists every release
   in a locked collection, such as your mixes, whatever its state.
