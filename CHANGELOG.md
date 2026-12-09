@@ -23,6 +23,8 @@ wave; an app-only change bumps ndisc alone. See
 
 ## Unreleased
 
+## 0.18.0 — 2026-12-09
+
 ### Added — up to five sources per release
 
 - **A release can have several sources**, up to five: the same album bought on
