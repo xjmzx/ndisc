@@ -14,6 +14,7 @@ import {
   StickyNote,
   Image as ImageIcon,
   Plus,
+  ArrowLeftToLine,
   Loader2,
   Pencil,
   RefreshCcw,
@@ -69,7 +70,8 @@ import {
   genreSlots,
   GENRE_SLOT_FIELDS,
   setReleaseLabel,
-  setReleaseSource,
+  setReleaseSources,
+  MAX_SOURCES,
   setReleasePaired,
   setReleaseType,
   syncCoverToDisk,
@@ -90,6 +92,7 @@ import {
   sourceIsDigital,
   sourceIsNeutral,
   sourceIsPartial,
+  releaseSources,
   ownedMedia,
   setSourceMeta,
   sourceRepeatsId,
@@ -685,10 +688,10 @@ export function ReleaseDetail({
   // Acquisition source is LOCAL-ONLY provenance — it is not on the kind:31237
   // wire, so re-tagging it must NOT clear publish markers. Deliberately uses a
   // plain onChanged (not applyEdit) so a published release stays published.
-  async function onChangeSource(v: string | null) {
+  async function onChangeSources(names: string[]) {
     if (!release.id) return;
-    await setReleaseSource(release.id, v);
-    onChanged({ ...release, sourceLabel: v });
+    const saved = await setReleaseSources(release.id, names);
+    onChanged({ ...release, sourceLabels: saved, sourceLabel: saved[0] ?? null });
   }
 
   // Whether you also have this release in the other medium. Local-only,
@@ -1082,10 +1085,10 @@ export function ReleaseDetail({
             colour/digital controls), and ReleaseDetail is reused across
             selections, so without a key its draft carried to the next release
             and a blur there saved the previous release's source onto it. */}
-        <EditableSource
+        <SourceList
           key={release.id ?? "new"}
-          value={release.sourceLabel ?? null}
-          onChange={onChangeSource}
+          values={releaseSources(release)}
+          onChange={onChangeSources}
         />
       </div>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
@@ -1772,6 +1775,72 @@ function EditableText({
 interface EditableSourceProps {
   value: string | null;
   onChange: (v: string | null) => Promise<void> | void;
+  /** Open in the editing state (a new, empty source being added). */
+  autoEdit?: boolean;
+  /** Editing ended with nothing typed and nothing there before: drop the slot. */
+  onCancel?: () => void;
+}
+
+/** Every source of a release, in order (docs/multi-source-design-2026-12-09.md):
+ *  one editor each, a "+" to add one (up to MAX_SOURCES), and an arrow that
+ *  moves a source to the front, which makes it the primary. Clearing a
+ *  source's name removes it. */
+function SourceList({
+  values,
+  onChange,
+}: {
+  values: string[];
+  onChange: (names: string[]) => Promise<void>;
+}) {
+  const [adding, setAdding] = useState(false);
+  const replaceAt = (i: number, v: string | null) => {
+    if (i >= values.length) return onChange(v ? [...values, v] : values); // the empty slot
+    return onChange(v ? values.map((x, j) => (j === i ? v : x)) : values.filter((_, j) => j !== i));
+  };
+  const toFront = (i: number) => onChange([values[i], ...values.filter((_, j) => j !== i)]);
+  const slots = values.length === 0 && !adding ? [null] : values;
+  return (
+    <span className="inline-flex flex-wrap items-center gap-1.5">
+      {slots.map((v, i) => (
+        <span key={i} className="group/src inline-flex items-center gap-0.5">
+          <EditableSource value={v} onChange={(next) => replaceAt(i, next)} />
+          {i > 0 && (
+            <button
+              type="button"
+              onClick={() => toFront(i)}
+              title="Make this the primary source (first)"
+              aria-label={`Make ${v} the primary source`}
+              className="opacity-0 group-hover/src:opacity-100 text-muted hover:text-accent transition-opacity"
+            >
+              <ArrowLeftToLine size={11} />
+            </button>
+          )}
+        </span>
+      ))}
+      {adding && (
+        <EditableSource
+          value={null}
+          autoEdit
+          onChange={async (next) => {
+            setAdding(false);
+            if (next) await onChange([...values, next]);
+          }}
+          onCancel={() => setAdding(false)}
+        />
+      )}
+      {!adding && values.length > 0 && values.length < MAX_SOURCES && (
+        <button
+          type="button"
+          onClick={() => setAdding(true)}
+          title={`Add another source (up to ${MAX_SOURCES})`}
+          aria-label="Add a source"
+          className="h-6 px-1 rounded text-muted hover:text-accent hover:bg-surface/60"
+        >
+          <Plus size={12} />
+        </button>
+      )}
+    </span>
+  );
 }
 
 // Acquisition-source editor: assign WHERE/how a release was obtained. The name
@@ -1842,8 +1911,8 @@ function MediumRow({
   );
 }
 
-function EditableSource({ value, onChange }: EditableSourceProps) {
-  const [editing, setEditing] = useState(false);
+function EditableSource({ value, onChange, autoEdit = false, onCancel }: EditableSourceProps) {
+  const [editing, setEditing] = useState(autoEdit);
   const [draft, setDraft] = useState(value ?? "");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -1873,7 +1942,10 @@ function EditableSource({ value, onChange }: EditableSourceProps) {
   async function commitName() {
     const trimmed = draft.trim();
     const next = trimmed.length === 0 ? null : trimmed;
-    if ((value ?? null) === next) return;
+    if ((value ?? null) === next) {
+      if (next === null) onCancel?.();
+      return;
+    }
     setSaving(true);
     setError(null);
     try {
@@ -1936,6 +2008,7 @@ function EditableSource({ value, onChange }: EditableSourceProps) {
           if (e.key === "Escape") {
             setDraft(value ?? "");
             setEditing(false);
+            if (value == null) onCancel?.();
           }
         }}
         spellCheck={false}

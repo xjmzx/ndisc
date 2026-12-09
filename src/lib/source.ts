@@ -241,20 +241,46 @@ export function sourceIsDigital(name: string | null | undefined): boolean {
 // `sourceLabel`; falls back to the platform inferred from the URL/receipt; null
 // when neither applies (callers then use the neutral default, e.g. --c-ok).
 export function releaseSourceColor(r: Release): string | null {
-  // Stays grey even when its link points at a known store.
-  if (sourceIsNeutral(r.sourceLabel)) return null;
-  const assigned = sourceColor(r.sourceLabel);
-  if (assigned) return assigned;
-  const p = sourcePlatform(r);
-  return p ? p.color : null;
+  // The primary source's colour (the first dot). See releaseSourceDots for all.
+  return releaseSourceDots(r)[0]?.color ?? null;
+}
+
+/** Every source of a release, in order; the first is the primary. Falls back to
+ *  the single `sourceLabel` for a release read before the list existed. */
+export function releaseSources(r: Release): string[] {
+  const list = (r.sourceLabels ?? []).map((n) => n.trim()).filter(Boolean);
+  if (list.length) return list;
+  const one = (r.sourceLabel ?? "").trim();
+  return one ? [one] : [];
+}
+
+/** One dot per source, in order: its name, colour (null = grey) and whether
+ *  that source gave only part of the release. With no source chosen, one dot
+ *  for the platform the source link points at, or a grey one. */
+export function releaseSourceDots(
+  r: Release,
+): { name: string | null; color: string | null; partial: boolean }[] {
+  const names = releaseSources(r);
+  if (names.length === 0) {
+    const p = sourcePlatform(r);
+    return [{ name: p?.label ?? null, color: p?.color ?? null, partial: false }];
+  }
+  return names.map((name, i) => {
+    // A neutral source stays grey even when the link points at a known store.
+    let color = sourceIsNeutral(name) ? null : sourceColor(name);
+    // The primary keeps the old fallback: an unrecognised name takes the
+    // colour of the platform its link points at.
+    if (!color && i === 0 && !sourceIsNeutral(name)) color = sourcePlatform(r)?.color ?? null;
+    return { name, color, partial: sourceIsPartial(name) };
+  });
 }
 
 // Display name for a release's acquisition source: the assigned label, else the
 // inferred platform's label, else null. Pairs with releaseSourceColor for
 // tooltips/aria.
 export function releaseSourceName(r: Release): string | null {
-  const assigned = (r.sourceLabel ?? "").trim();
-  if (assigned) return assigned;
+  const names = releaseSources(r);
+  if (names.length) return names.join(", ");
   return sourcePlatform(r)?.label ?? null;
 }
 
@@ -272,7 +298,8 @@ export function hasDigitalCounterpart(r: Release): boolean {
   if ((r.filePath ?? "").trim()) {
     return r.trackCount !== 0 || (r.videoCount ?? 0) > 0;
   }
-  if (sourceIsDigital(r.sourceLabel)) return true;
+  // Any of its sources giving a download is enough.
+  if (releaseSources(r).some((n) => sourceIsDigital(n))) return true;
   const p = sourcePlatform(r);
   return p ? sourceIsDigital(p.label) : false;
 }
@@ -288,7 +315,7 @@ const PHYSICAL_ONLY_SOURCES = new Set(["record store"]);
 // identifies the release, and most digital purchases have one. Otherwise
 // physical is a per-release choice (`pairedOverride`, see isPaired).
 export function hasPhysicalCounterpart(r: Release): boolean {
-  return PHYSICAL_ONLY_SOURCES.has(sourceKey(r.sourceLabel));
+  return releaseSources(r).some((n) => PHYSICAL_ONLY_SOURCES.has(sourceKey(n)));
 }
 
 // A release is "paired" — lit for both in the card's medium row — when it exists
@@ -318,7 +345,14 @@ export function ownedMedia(r: Release): { digital: boolean; physical: boolean } 
 // draws partial; none is only in its tooltip.
 export function digitalCopy(r: Release): "full" | "partial" | "none" {
   if (!ownedMedia(r).digital) return "none";
-  return sourceIsPartial(r.sourceLabel) ? "partial" : "full";
+  // Partial only when every source that could give the digital copy gave part
+  // of it: a whole Bandcamp download beats a partial Apple Music one. Record
+  // shops and neutral sources say nothing about the download, so they don't
+  // count either way.
+  const digitalSources = releaseSources(r).filter(
+    (n) => !PHYSICAL_ONLY_SOURCES.has(sourceKey(n)) && !sourceIsNeutral(n),
+  );
+  return digitalSources.length > 0 && digitalSources.every(sourceIsPartial) ? "partial" : "full";
 }
 
 // What a release's source mark says in words: what you have, then where it came
@@ -336,7 +370,9 @@ export function sourceSummary(r: Release): { have: string; source: string } {
           ]
             .filter(Boolean)
             .join(" + "),
-    source: name ? `Source: ${name}` : "No source set",
+    source: name
+      ? `${releaseSources(r).length > 1 ? "Sources" : "Source"}: ${name}`
+      : "No source set",
   };
 }
 

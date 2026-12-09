@@ -3,8 +3,8 @@ import { convertFileSrc } from "@tauri-apps/api/core";
 import { genreSlots, type Release } from "../lib/tauri";
 import { cn } from "../lib/cn";
 import { genreDisplay } from "../lib/genre";
-import { digitalCopy, releaseSourceColor, sourceSummary } from "../lib/source";
-import { Dot } from "./SourceDot";
+import { releaseSourceDots, sourceSummary } from "../lib/source";
+import { SourceDots } from "./SourceDot";
 import type { GridSort, ReleaseLayout } from "./ViewToggle";
 import { YearCell, YearGrid } from "./YearCell";
 
@@ -278,7 +278,6 @@ function IndicatorChip({
   // The cover wall's tiles are about two thirds the width of the small grid's,
   // so the marks step down with them rather than keeping their absolute size.
   const mark = xs ? 5 : 6;
-  const color = releaseSourceColor(r);
   const { have, source } = sourceSummary(r);
   return (
     <span
@@ -294,17 +293,9 @@ function IndicatorChip({
     >
       <MediumGlyph physical={physical} size={mark} />
       {layout === "grid" && (physical ? "physical" : "digital")}
-      {/* Its own colour, independent of the chip's medium tint. */}
-      <span
-        className={cn("inline-flex shrink-0", !color && "text-muted")}
-        style={color ? { color } : undefined}
-      >
-        <Dot
-          size={mark}
-          shape={digitalCopy(r) === "partial" ? "partial" : "full"}
-          className="block"
-        />
-      </span>
+      {/* One dot per source, each its own colour, independent of the chip's
+          medium tint. The cover wall shows two and a "+n". */}
+      <SourceDots dots={releaseSourceDots(r)} size={mark} max={xs ? 2 : 5} />
     </span>
   );
 }

@@ -23,6 +23,37 @@ wave; an app-only change bumps ndisc alone. See
 
 ## Unreleased
 
+### Added — up to five sources per release
+
+- **A release can have several sources**, up to five: the same album bought on
+  Bandcamp and on Apple Music, or a record-shop copy plus a download. The first
+  is the primary. Design: `docs/multi-source-design-2026-12-09.md`.
+- **One dot per source**, in order, wherever the source dot was: the list row,
+  the cover grids and the release card. The cover wall shows the first two and
+  a small "+n".
+- **The release card edits the list:** each source keeps its own editor (name,
+  colour, "gives downloads"); **+** adds one, clearing a name removes it, and
+  the arrow beside a source makes it the primary.
+- **Batch edit has "Add source"**, which adds a source to each selected release
+  that has room. "Set source" still replaces them all with one.
+- `cover-marks.json` version 2 carries every source's dot (`sources`), for
+  nplay. Version-1 readers still get the first.
+
+### Changed
+
+- **The source filter matches a release if any of its sources does.** The
+  filter's counts and the Stats view count a release under each of its
+  sources, so they can add up to more than the number of releases. "No source"
+  is now counted directly.
+- **Merging two releases keeps both releases' sources**, the survivor's first.
+- **Digital and physical copies take every source into account.** A release has
+  a download if any of its sources gives one. It's only "partial" if every
+  download source is partial: a whole Bandcamp download beats a partial Apple
+  Music copy.
+
+Nothing about sources is published; the `source` link on the wire is
+unchanged.
+
 ## 0.17.0 — 2026-12-09
 
 ### Added

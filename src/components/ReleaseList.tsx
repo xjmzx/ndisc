@@ -126,14 +126,13 @@ import { NotesReviewDialog } from "./NotesReviewDialog";
 import { IgnoredFoldersDialog } from "./IgnoredFoldersDialog";
 import {
   sourceColor,
-  releaseSourceColor,
+  releaseSourceDots,
   sourceSummary,
-  digitalCopy,
   ownedMedia,
   sourceIsPartial,
   hasBandcampReceipt,
 } from "../lib/source";
-import { Dot } from "./SourceDot";
+import { Dot, SourceDots } from "./SourceDot";
 import { useSourceMetaVersion } from "../hooks/useSourceMeta";
 import {
   LOCKED_FILTER,
@@ -3328,8 +3327,6 @@ export function ReleaseList({
                       // One grey without a source colour, whether that is
                       // Record Store or no source at all: no stated source
                       // means the same thing. The tooltip tells them apart.
-                      const color = releaseSourceColor(r);
-                      const copy = digitalCopy(r);
                       const { have, source } = sourceSummary(r);
                       const tip = [
                         have,
@@ -3344,17 +3341,10 @@ export function ReleaseList({
                           role="img"
                           title={tip}
                           aria-label={`${have}, ${source}`}
-                          className={cn(
-                            "inline-flex",
-                            !color && "text-muted",
-                          )}
-                          style={color ? { color } : undefined}
+                          className="inline-flex"
                         >
-                          <Dot
-                            size={ROW_DOT}
-                            shape={copy === "partial" ? "partial" : "full"}
-                            className="shrink-0"
-                          />
+                          {/* One dot per source (up to 5), each its own colour. */}
+                          <SourceDots dots={releaseSourceDots(r)} size={ROW_DOT} />
                         </span>
                       );
                     })()}

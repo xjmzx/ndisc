@@ -175,7 +175,9 @@ its source, with a source filter in the header; BPM is keyed by root name.
 
 **`cover-marks.json` (ndisc, unreleased after 0.16.2).** ndisc writes the mark
 it draws on each cover — medium, source colour (null = grey), partial copy,
-hover text, genre slugs — keyed by release folder. Its frontend computes it,
+hover text, genre slugs — keyed by release folder. Version 2 adds `sources`,
+one dot per source in order, since a release can have up to five (ndisc
+`docs/multi-source-design-2026-12-09.md`); `color`/`partial` stay as the first. Its frontend computes it,
 because the source colours live in its local storage. nplay's Home grid draws
 it; a reader that wants ndisc's exact mark should read this rather than
 re-deriving it.

@@ -1,4 +1,5 @@
 import { useId, type CSSProperties } from "react";
+import { cn } from "../lib/cn";
 
 // The flat shapes the app's state dots are drawn from. Unstroked fills, each
 // filling the whole box, so `size` is the size you see and dots of one size
@@ -69,5 +70,42 @@ export function Dot({
       )}
       <circle cx={12} cy={12} r={12} style={{ fill }} />
     </svg>
+  );
+}
+
+/** One dot per source of a release, in order (docs/multi-source-design-
+ *  2026-12-09.md): each in its source's colour or grey, faded when that source
+ *  gave only part of the release. `max` caps the dots drawn; past it a small
+ *  "+n" says how many more. */
+export function SourceDots({
+  dots,
+  size,
+  max = 5,
+  className,
+}: {
+  dots: { name: string | null; color: string | null; partial: boolean }[];
+  size: number;
+  max?: number;
+  className?: string;
+}) {
+  const shown = dots.slice(0, max);
+  const more = dots.length - shown.length;
+  return (
+    <span className={cn("inline-flex items-center shrink-0", className)} style={{ gap: Math.max(1, size / 4) }}>
+      {shown.map((d, i) => (
+        <span
+          key={`${d.name ?? ""}-${i}`}
+          className={cn("inline-flex shrink-0", !d.color && "text-muted")}
+          style={d.color ? { color: d.color } : undefined}
+        >
+          <Dot size={size} shape={d.partial ? "partial" : "full"} className="block" />
+        </span>
+      ))}
+      {more > 0 && (
+        <span className="text-muted leading-none" style={{ fontSize: Math.max(7, size + 1) }}>
+          +{more}
+        </span>
+      )}
+    </span>
   );
 }

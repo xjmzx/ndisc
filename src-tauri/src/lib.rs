@@ -244,6 +244,11 @@ pub struct Release {
     // published. Null when uncategorised. The colour for a given name is a
     // frontend concern (localStorage["ndisc.sources"]).
     pub source_label: Option<String>,
+    // Every source, in order, up to MAX_SOURCES (docs/multi-source-design-
+    // 2026-12-09.md). `source_label` is always the first of these. Empty when
+    // there is none.
+    #[serde(default)]
+    pub source_labels: Vec<String>,
     // Per-release pairing override. None = auto (follow the source / Discogs
     // inference in isPaired); Some(true) = force paired (exists physical AND
     // digital); Some(false) = force solo. Lets a dual-nature source like
@@ -831,6 +836,11 @@ fn open(app: &tauri::AppHandle) -> Result<Connection, String> {
     // values in use (see list_distinct_sources), mirroring how `label` works;
     // per-name colours live in localStorage on the frontend. See Release.source_label.
     ensure_column(&conn, "releases", "source_label", "TEXT")?;
+    // Every source of a release, as a JSON array of names in order (at most
+    // MAX_SOURCES); `source_label` mirrors the first. See
+    // docs/multi-source-design-2026-12-09.md.
+    ensure_column(&conn, "releases", "source_labels", "TEXT")?;
+    ensure_source_list_sync(&conn)?;
     // Per-release pairing override (NULL auto / 0 solo / 1 paired) — see
     // Release.paired_override. Lets Bandcamp-style dual-nature sources be marked
     // physical per release instead of via one source-wide flag.
@@ -1685,6 +1695,10 @@ fn restore_release(app: tauri::AppHandle, release: Release) -> Result<i64, Strin
         ],
     )
     .map_err(|e| e.to_string())?;
+    // The insert trigger gave it its first source; put back the rest.
+    if release.source_labels.len() > 1 {
+        write_sources(&conn, id, &release.source_labels)?;
+    }
     Ok(id)
 }
 
@@ -2202,16 +2216,170 @@ fn set_release_source(
     release_id: i64,
     value: Option<String>,
 ) -> Result<(), String> {
-    let normalized = normalize_field(value);
+    // Replaces the whole list with this one source (or none): the meaning it
+    // has always had, from the days of one source per release.
+    let names: Vec<String> = normalize_field(value).into_iter().collect();
+    write_sources(&open(&app)?, release_id, &names)
+}
+
+/// Every source of a release, in order (the first is the primary). Local-only,
+/// like `set_release_source`: never makes a published release stale.
+#[tauri::command]
+fn set_release_sources(
+    app: tauri::AppHandle,
+    release_id: i64,
+    names: Vec<String>,
+) -> Result<Vec<String>, String> {
     let conn = open(&app)?;
+    let clean = clean_sources(&names)?;
+    write_sources(&conn, release_id, &clean)?;
+    Ok(clean)
+}
+
+/// Add one source to each release that has room. Returns how many got it;
+/// the rest already had it, or already had MAX_SOURCES.
+#[tauri::command]
+fn add_release_source(
+    app: tauri::AppHandle,
+    release_ids: Vec<i64>,
+    name: String,
+) -> Result<AddSourceSummary, String> {
+    let name = name.trim().to_string();
+    if name.is_empty() {
+        return Err("empty source".into());
+    }
+    let mut conn = open(&app)?;
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    let mut out = AddSourceSummary { added: 0, already: 0, full: 0 };
+    for id in release_ids {
+        let mut list = read_sources(&tx, id)?;
+        if list.iter().any(|n| n.eq_ignore_ascii_case(&name)) {
+            out.already += 1;
+        } else if list.len() >= MAX_SOURCES {
+            out.full += 1;
+        } else {
+            list.push(name.clone());
+            write_sources(&tx, id, &list)?;
+            out.added += 1;
+        }
+    }
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(out)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AddSourceSummary {
+    pub added: usize,
+    pub already: usize,
+    pub full: usize,
+}
+
+/// The cap on sources per release: still fits a cover chip as dots.
+const MAX_SOURCES: usize = 5;
+
+/// Trimmed, empty ones dropped, duplicates (case ignored) dropped keeping the
+/// first. More than MAX_SOURCES is refused rather than cut, so nothing is lost
+/// without being asked.
+fn clean_sources(names: &[String]) -> Result<Vec<String>, String> {
+    let mut out: Vec<String> = Vec::new();
+    for n in names {
+        let n = n.trim();
+        if n.is_empty() || out.iter().any(|o| o.eq_ignore_ascii_case(n)) {
+            continue;
+        }
+        out.push(n.to_string());
+    }
+    if out.len() > MAX_SOURCES {
+        return Err(format!("at most {MAX_SOURCES} sources per release"));
+    }
+    Ok(out)
+}
+
+/// `first`, then each of `second` not already there (case ignored), capped at
+/// MAX_SOURCES.
+fn merge_sources(first: &[String], second: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for n in first.iter().chain(second.iter()) {
+        let n = n.trim();
+        if n.is_empty() || out.iter().any(|o| o.eq_ignore_ascii_case(n)) {
+            continue;
+        }
+        if out.len() == MAX_SOURCES {
+            break;
+        }
+        out.push(n.to_string());
+    }
+    out
+}
+
+/// The release's sources, in order.
+fn read_sources(conn: &Connection, release_id: i64) -> Result<Vec<String>, String> {
+    let raw: Option<String> = conn
+        .query_row(
+            "SELECT source_labels FROM releases WHERE id = ?1",
+            params![release_id],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?
+        .flatten();
+    Ok(parse_sources(raw.as_deref()))
+}
+
+fn parse_sources(raw: Option<&str>) -> Vec<String> {
+    raw.and_then(|r| serde_json::from_str::<Vec<String>>(r).ok())
+        .unwrap_or_default()
+}
+
+/// The one write path: the list, and the first of it as `source_label`, in
+/// one statement, so the sync triggers see them agree and stay out of it.
+fn write_sources(conn: &Connection, release_id: i64, names: &[String]) -> Result<(), String> {
+    let json = serde_json::to_string(names).map_err(|e| e.to_string())?;
     conn.execute(
         "UPDATE releases
-         SET source_label = ?1, updated_at = strftime('%s','now')
-         WHERE id = ?2",
-        params![normalized, release_id],
+            SET source_labels = ?1, source_label = ?2,
+                updated_at = strftime('%s','now')
+          WHERE id = ?3",
+        params![json, names.first(), release_id],
     )
     .map_err(|e| e.to_string())?;
     Ok(())
+}
+
+/// Keep `source_labels` in step with code that writes only `source_label`
+/// (the seed backfills, imports, merge and restore from before there were
+/// several): writing `source_label` alone means "this is the source", so the
+/// list becomes just that one. A write through `write_sources` sets both to
+/// agree, and the triggers' WHEN leaves it alone. Rows from before the column
+/// get their list from their label, once.
+fn ensure_source_list_sync(conn: &Connection) -> Result<(), String> {
+    conn.execute_batch(
+        "UPDATE releases
+            SET source_labels = CASE
+                  WHEN TRIM(COALESCE(source_label, '')) = '' THEN '[]'
+                  ELSE json_array(source_label) END
+          WHERE source_labels IS NULL;
+         CREATE TRIGGER IF NOT EXISTS releases_source_list_on_insert
+           AFTER INSERT ON releases
+           WHEN NEW.source_labels IS NULL
+         BEGIN
+           UPDATE releases SET source_labels = CASE
+               WHEN TRIM(COALESCE(NEW.source_label, '')) = '' THEN '[]'
+               ELSE json_array(NEW.source_label) END
+            WHERE id = NEW.id;
+         END;
+         CREATE TRIGGER IF NOT EXISTS releases_source_list_on_label
+           AFTER UPDATE OF source_label ON releases
+           WHEN NEW.source_label IS NOT json_extract(COALESCE(NEW.source_labels, '[]'), '$[0]')
+         BEGIN
+           UPDATE releases SET source_labels = CASE
+               WHEN TRIM(COALESCE(NEW.source_label, '')) = '' THEN '[]'
+               ELSE json_array(NEW.source_label) END
+            WHERE id = NEW.id;
+         END;",
+    )
+    .map_err(|e| e.to_string())
 }
 
 // Set (or clear, on None) a release's pairing override. Local-only, exactly like
@@ -3000,11 +3168,13 @@ fn list_distinct_sources(
     let conn = open(&app)?;
     let mut stmt = conn
         .prepare(&scoped_sql(
-            "SELECT source_label, COUNT(*) AS n
-             FROM releases
-             WHERE source_label IS NOT NULL AND source_label <> ''
-             GROUP BY source_label
-             ORDER BY n DESC, source_label COLLATE NOCASE
+            // A release counts under each of its sources, so these can add up
+            // to more than the number of releases.
+            "SELECT s.value AS name, COUNT(*) AS n
+             FROM releases, json_each(COALESCE(releases.source_labels, '[]')) AS s
+             WHERE TRIM(s.value) <> ''
+             GROUP BY s.value COLLATE NOCASE
+             ORDER BY n DESC, s.value COLLATE NOCASE
              LIMIT 500",
             collection_id,
         ))
@@ -3022,6 +3192,26 @@ fn list_distinct_sources(
         out.push(r.map_err(|e| e.to_string())?);
     }
     Ok(out)
+}
+
+/// Releases with no source at all. Not "releases minus the per-source counts":
+/// a release counts under each of its sources, so those can add up to more.
+#[tauri::command]
+fn count_releases_without_source(
+    app: tauri::AppHandle,
+    collection_id: Option<i64>,
+) -> Result<i64, String> {
+    let conn = open(&app)?;
+    conn.query_row(
+        &scoped_sql(
+            "SELECT COUNT(*) FROM releases
+              WHERE json_array_length(COALESCE(source_labels, '[]')) = 0",
+            collection_id,
+        ),
+        params![collection_id],
+        |r| r.get(0),
+    )
+    .map_err(|e| e.to_string())
 }
 
 // ── Collections (docs/collections-design-2026-11-27.md, stage 2) ─────────────
@@ -3512,6 +3702,7 @@ fn row_to_release(row: &rusqlite::Row) -> rusqlite::Result<Release> {
         genre_quaternary: row.get(34)?,
         genre_quinary: row.get(35)?,
         musicbrainz_release_id: row.get(36)?,
+        source_labels: parse_sources(row.get::<_, Option<String>>(37)?.as_deref()),
     })
 }
 
@@ -3543,7 +3734,7 @@ const RELEASE_SELECT_COLS: &str =
      last_published_at, last_published_naddr, track_count, track_total,
      disc_total, video_count, publish_state, last_published_event_id,
      source_label, paired_override, genre_quaternary, genre_quinary,
-     musicbrainz_release_id";
+     musicbrainz_release_id, source_labels";
 
 #[tauri::command]
 fn list_releases(
@@ -3648,8 +3839,10 @@ fn list_releases(
         .filter(|n| !n.is_empty());
     let source_clause = match source_filter.as_deref() {
         // `?4 IS NULL` is always true here; it only keeps ?4 in the SQL.
-        Some("unset") => "AND (source_label IS NULL OR source_label = '') AND ?4 IS NULL",
-        _ => "AND (?4 IS NULL OR source_label = ?4 COLLATE NOCASE)",
+        Some("unset") => "AND json_array_length(COALESCE(source_labels, '[]')) = 0 AND ?4 IS NULL",
+        // Any of its sources (docs/multi-source-design-2026-12-09.md).
+        _ => "AND (?4 IS NULL OR EXISTS (SELECT 1 FROM json_each(COALESCE(source_labels, '[]'))
+                                          WHERE value = ?4 COLLATE NOCASE))",
     };
 
     // The open collection (a scope, not a filter): ?5, NULL = all releases.
@@ -5654,6 +5847,19 @@ pub struct CoverMark {
     pub source: String,
     /// Up to five genre slugs, in ndisc's order (`--c-g-<slug>` colours them).
     pub genres: Vec<String>,
+    /// One dot per source, in order (version 2). `color`/`partial` above are
+    /// the first of these, kept for readers of version 1.
+    #[serde(default)]
+    pub sources: Vec<MarkSource>,
+}
+
+/// One source dot of a cover mark.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct MarkSource {
+    pub name: Option<String>,
+    pub color: Option<String>,
+    pub partial: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -5682,7 +5888,8 @@ fn write_cover_marks(mut marks: Vec<CoverMark>) -> Result<bool, String> {
         }
     }
     let file = CoverMarksFile {
-        version: 1,
+        // 2: each mark carries `sources` (every dot), not just the first.
+        version: 2,
         generated_at: std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs() as i64)
@@ -10228,7 +10435,14 @@ async fn merge_releases(
     let file_path = fold_str(&mut folded, &mut wire, "file_path", false, survivor.file_path, loser.file_path);
     let bandcamp_id = fold_str(&mut folded, &mut wire, "bandcamp_id", false, survivor.bandcamp_id, loser.bandcamp_id);
     let cover_art_path = fold_str(&mut folded, &mut wire, "cover_art_path", false, survivor.cover_art_path, loser.cover_art_path);
-    let source_label = fold_str(&mut folded, &mut wire, "source", false, survivor.source_label, loser.source_label);
+    // Sources combine rather than fold: the survivor's first, then the loser's
+    // it lacks, up to MAX_SOURCES. An Apple Music copy merged into a Bandcamp
+    // copy keeps both (docs/multi-source-design-2026-12-09.md).
+    let merged_sources = merge_sources(&survivor.source_labels, &loser.source_labels);
+    if merged_sources.len() > survivor.source_labels.len() {
+        folded.push("source".to_string());
+    }
+    let source_label = merged_sources.first().cloned();
     let track_count = fold_i64(&mut folded, &mut wire, "track_count", false, survivor.track_count, loser.track_count);
     // Genres move as a block only when the survivor has none (density/validity
     // are already enforced on each row, so copying all five slots is safe).
@@ -10293,6 +10507,7 @@ async fn merge_releases(
         ],
     )
     .map_err(|e| e.to_string())?;
+    write_sources(&tx, survivor_id, &merged_sources)?;
     // The survivor is now both releases, so it joins every collection the
     // loser was filed in (before the delete trigger drops the loser's rows).
     // A lock comes with it — the safe direction.
@@ -16778,6 +16993,9 @@ pub fn run() {
             set_release_condition,
             set_release_label,
             set_release_source,
+            set_release_sources,
+            count_releases_without_source,
+            add_release_source,
             set_release_paired,
             set_release_catalog_number,
             set_release_discogs_id,
@@ -17092,6 +17310,7 @@ mod schema_v1 {
             disc_total: None,
             video_count: None,
             source_label: None,
+            source_labels: Vec::new(),
             paired_override: None,
         }
     }
@@ -17294,6 +17513,7 @@ mod schema_v2 {
             disc_total: None,
             video_count: None,
             source_label: None,
+            source_labels: Vec::new(),
             paired_override: None,
         }
     }
@@ -18341,6 +18561,130 @@ mod stats {
     }
 }
 
+
+#[cfg(test)]
+mod multi_source_tests {
+    use super::*;
+
+    fn db() -> Connection {
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch(SCHEMA).unwrap();
+        ensure_column(&c, "releases", "source_label", "TEXT").unwrap();
+        ensure_column(&c, "releases", "source_labels", "TEXT").unwrap();
+        ensure_source_list_sync(&c).unwrap();
+        c
+    }
+    fn add(c: &Connection, label: Option<&str>) -> i64 {
+        c.execute(
+            "INSERT INTO releases (artist, title, source_label) VALUES ('A', 'T', ?1)",
+            params![label],
+        )
+        .unwrap();
+        c.last_insert_rowid()
+    }
+    fn v(xs: &[&str]) -> Vec<String> {
+        xs.iter().map(|x| x.to_string()).collect()
+    }
+
+    #[test]
+    fn an_insert_with_one_label_gets_a_one_item_list() {
+        let c = db();
+        let a = add(&c, Some("Bandcamp"));
+        let b = add(&c, None);
+        assert_eq!(read_sources(&c, a).unwrap(), v(&["Bandcamp"]));
+        assert!(read_sources(&c, b).unwrap().is_empty());
+    }
+
+    #[test]
+    fn writing_the_label_alone_replaces_the_list_and_the_write_path_keeps_both() {
+        let c = db();
+        let id = add(&c, Some("Bandcamp"));
+        write_sources(&c, id, &v(&["Bandcamp", "Apple Music"])).unwrap();
+        assert_eq!(read_sources(&c, id).unwrap(), v(&["Bandcamp", "Apple Music"]));
+        // A legacy writer: "the source is Record Store".
+        c.execute("UPDATE releases SET source_label = 'Record Store' WHERE id = ?1", params![id]).unwrap();
+        assert_eq!(read_sources(&c, id).unwrap(), v(&["Record Store"]));
+        // Updating something else leaves the list alone.
+        write_sources(&c, id, &v(&["Record Store", "Bandcamp"])).unwrap();
+        c.execute("UPDATE releases SET title = 'X' WHERE id = ?1", params![id]).unwrap();
+        assert_eq!(read_sources(&c, id).unwrap().len(), 2);
+        // Clearing via the write path clears both.
+        write_sources(&c, id, &[]).unwrap();
+        let label: Option<String> = c
+            .query_row("SELECT source_label FROM releases WHERE id = ?1", params![id], |r| r.get(0))
+            .unwrap();
+        assert_eq!(label, None);
+        assert!(read_sources(&c, id).unwrap().is_empty());
+    }
+
+    #[test]
+    fn rows_from_before_the_column_get_their_list_once() {
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch(SCHEMA).unwrap();
+        ensure_column(&c, "releases", "source_label", "TEXT").unwrap();
+        c.execute("INSERT INTO releases (artist, title, source_label) VALUES ('A','T','Warp')", []).unwrap();
+        c.execute("INSERT INTO releases (artist, title) VALUES ('B','U')", []).unwrap();
+        ensure_column(&c, "releases", "source_labels", "TEXT").unwrap();
+        ensure_source_list_sync(&c).unwrap();
+        ensure_source_list_sync(&c).unwrap(); // idempotent
+        assert_eq!(read_sources(&c, 1).unwrap(), v(&["Warp"]));
+        assert!(read_sources(&c, 2).unwrap().is_empty());
+    }
+
+    #[test]
+    fn cleaning_trims_dedupes_and_refuses_a_sixth() {
+        assert_eq!(
+            clean_sources(&v(&[" Bandcamp ", "bandcamp", "", "Apple Music"])).unwrap(),
+            v(&["Bandcamp", "Apple Music"])
+        );
+        assert!(clean_sources(&v(&["a", "b", "c", "d", "e"])).is_ok());
+        assert!(clean_sources(&v(&["a", "b", "c", "d", "e", "f"])).is_err());
+    }
+
+    #[test]
+    fn merging_keeps_both_in_order_without_repeats_up_to_five() {
+        assert_eq!(
+            merge_sources(&v(&["Bandcamp"]), &v(&["Apple Music (partial)", "bandcamp"])),
+            v(&["Bandcamp", "Apple Music (partial)"])
+        );
+        assert_eq!(merge_sources(&v(&["a", "b", "c"]), &v(&["d", "e", "f"])).len(), 5);
+    }
+
+    #[test]
+    fn the_filter_and_the_counts_see_every_source() {
+        let c = db();
+        let a = add(&c, Some("Bandcamp"));
+        write_sources(&c, a, &v(&["Bandcamp", "Apple Music"])).unwrap();
+        add(&c, Some("Apple Music"));
+        add(&c, None);
+        let n = |name: &str| -> i64 {
+            c.query_row(
+                "SELECT COUNT(*) FROM releases WHERE EXISTS (SELECT 1 FROM json_each(COALESCE(source_labels, '[]'))
+                                                             WHERE value = ?1 COLLATE NOCASE)",
+                params![name],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        assert_eq!(n("apple music"), 2);
+        assert_eq!(n("Bandcamp"), 1);
+        let unset: i64 = c
+            .query_row("SELECT COUNT(*) FROM releases WHERE json_array_length(COALESCE(source_labels, '[]')) = 0", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(unset, 1);
+        let counts: Vec<(String, i64)> = c
+            .prepare(
+                "SELECT s.value, COUNT(*) FROM releases, json_each(COALESCE(releases.source_labels, '[]')) AS s
+                 WHERE TRIM(s.value) <> '' GROUP BY s.value COLLATE NOCASE ORDER BY 2 DESC, 1",
+            )
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(counts, vec![("Apple Music".into(), 2), ("Bandcamp".into(), 1)]);
+    }
+}
 
 #[cfg(test)]
 mod library_roots_tests {

@@ -7,6 +7,7 @@ import { useSourceMetaVersion } from "../hooks/useSourceMeta";
 import {
   getLibraryBreakdown,
   listDistinctSources,
+  countReleasesWithoutSource,
   type LibraryBreakdown,
   type BreakdownRow,
 } from "../lib/tauri";
@@ -45,13 +46,17 @@ export function StatsView({ reloadKey }: { reloadKey: number }) {
   useEffect(() => {
     let cancelled = false;
     setState({ kind: "loading" });
-    Promise.all([getLibraryBreakdown(scopeId), listDistinctSources(scopeId)])
-      .then(([data, sources]) => {
+    Promise.all([
+      getLibraryBreakdown(scopeId),
+      listDistinctSources(scopeId),
+      countReleasesWithoutSource(scopeId),
+    ])
+      .then(([data, sources, unset]) => {
         if (!cancelled)
           setState({
             kind: "ready",
             data,
-            source: sourceRows(sources, total(data.medium)),
+            source: sourceRows(sources, unset),
           });
       })
       .catch((e) => {
@@ -375,14 +380,15 @@ function formatLabel(value: string): string {
 // hold them all. "Not set" stays last and always has its own bar segment.
 const SOURCE_UNSET = "__unset";
 
+// A release counts under each of its sources, so these can add up to more than
+// the number of releases; "no source" is counted directly for that reason.
 function sourceRows(
   sources: { name: string; count: number }[],
-  releases: number,
+  unset: number,
 ): BreakdownRow[] {
   const rows: BreakdownRow[] = [...sources]
     .sort((a, b) => b.count - a.count)
     .map((s) => ({ value: s.name, count: s.count }));
-  const unset = releases - total(rows);
   if (unset > 0) rows.push({ value: SOURCE_UNSET, count: unset });
   return rows;
 }

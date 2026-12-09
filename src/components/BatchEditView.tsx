@@ -1,13 +1,16 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { ArrowDown, ArrowUp, Check, Pencil, UploadCloud, X } from "lucide-react";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { ask } from "@tauri-apps/plugin-dialog";
+import { ask, message } from "@tauri-apps/plugin-dialog";
 import {
   listReleases,
   publishRelease,
   setReleaseLabel,
   setReleaseNotes,
   setReleaseSource,
+  setReleaseSources,
+  addReleaseSource,
+  MAX_SOURCES,
   type Release,
 } from "../lib/tauri";
 import { cn } from "../lib/cn";
@@ -18,6 +21,7 @@ import {
   sourceColor,
   sourceIsPartial,
   sourcePlatform,
+  releaseSources,
 } from "../lib/source";
 import { Dot } from "./SourceDot";
 import { useSourceMetaVersion } from "../hooks/useSourceMeta";
@@ -41,7 +45,7 @@ type SortKey =
   | "year";
 type SortDir = "asc" | "desc";
 // Fields the selection bar can set on every ticked row at once.
-type BulkField = "sourceLabel" | "label" | "notes";
+type BulkField = "sourceLabel" | "sourceAdd" | "label" | "notes";
 
 interface Column {
   key: SortKey;
@@ -202,8 +206,7 @@ export function BatchEditView({
   const sourceNames = useMemo(() => {
     const set = new Set<string>();
     for (const r of rows) {
-      const s = (r.sourceLabel ?? "").trim();
-      if (s) set.add(s);
+      for (const s of releaseSources(r)) set.add(s);
     }
     return [...set].sort((a, b) => a.localeCompare(b));
   }, [rows]);
@@ -307,6 +310,34 @@ export function BatchEditView({
   async function applyToSelected(field: BulkField, raw: string) {
     const value = raw.trim() === "" ? null : raw.trim();
     const ids = sorted.flatMap((r) => (r.id != null && selected.has(r.id) ? [r.id] : []));
+    // Add a source to each that has room, in one call; local-only, no ask.
+    if (field === "sourceAdd") {
+      if (!value) return;
+      setApplying(`0/${ids.length}`);
+      try {
+        const res = await addReleaseSource(ids, value);
+        for (const r of sorted) {
+          if (r.id == null || !selected.has(r.id)) continue;
+          const cur = releaseSources(r);
+          if (cur.length < MAX_SOURCES && !cur.some((n) => n.toLowerCase() === value.toLowerCase())) {
+            const next = [...cur, value];
+            patchRow(r.id, { sourceLabels: next, sourceLabel: next[0] });
+            touch(r.id);
+          }
+        }
+        if (res.already || res.full) {
+          await message(
+            `Added ${value} to ${res.added}.` +
+              (res.already ? ` ${res.already} already had it.` : "") +
+              (res.full ? ` ${res.full} already had ${MAX_SOURCES} sources.` : ""),
+            { title: "Add source" },
+          );
+        }
+      } finally {
+        setApplying(null);
+      }
+      return;
+    }
     // Label and notes are published data, so changing many at once asks first.
     if (field !== "sourceLabel") {
       const what = field === "label" ? "label" : "notes";
@@ -322,8 +353,9 @@ export function BatchEditView({
     for (const id of ids) {
       setApplying(`${done}/${ids.length}`);
       if (field === "sourceLabel") {
+        // "Set source" replaces every source with this one.
         await setReleaseSource(id, value);
-        patchRow(id, { sourceLabel: value });
+        patchRow(id, { sourceLabel: value, sourceLabels: value ? [value] : [] });
       } else {
         if (field === "label") {
           await setReleaseLabel(id, value);
@@ -537,8 +569,11 @@ export function BatchEditView({
                         if (c.key === "sourceLabel") {
                           // Acquisition source is LOCAL-ONLY — not on the wire,
                           // so no publish-marker clear and no republish queue.
-                          await setReleaseSource(r.id!, next);
-                          patchRow(r.id!, { sourceLabel: next });
+                          // The cell is the PRIMARY source: replace the first,
+                          // keep the rest (docs/multi-source-design-2026-12-09.md).
+                          const rest = releaseSources(r).slice(1);
+                          const saved = await setReleaseSources(r.id!, next ? [next, ...rest] : rest);
+                          patchRow(r.id!, { sourceLabels: saved, sourceLabel: saved[0] ?? null });
                           touch(r.id!);
                           return;
                         }
@@ -763,6 +798,16 @@ function SelectionBar({
         {busy ? `applying ${applying}…` : `${count} selected`}
       </span>
       {field(source, setSource, "source…", "batch-source-names", () => void onApply("sourceLabel", source), "Set source")}
+      <button
+        type="button"
+        onClick={() => void onApply("sourceAdd", source)}
+        disabled={busy || !source.trim()}
+        title="Add this source to each selected release that has room, keeping its other sources"
+        className="-ml-2 px-2 py-0.5 rounded bg-accent/15 text-accent hover:bg-accent/25
+                   transition-colors disabled:opacity-50"
+      >
+        Add source
+      </button>
       {field(label, setLabel, "label…", undefined, () => void onApply("label", label), "Set label")}
       {field(notes, setNotes, "notes…", undefined, () => void onApply("notes", notes), "Set notes")}
       <button

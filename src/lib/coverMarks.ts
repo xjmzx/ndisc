@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { genreSlots, listReleases, type Release } from "./tauri";
-import { digitalCopy, releaseSourceColor, sourceSummary } from "./source";
+import { digitalCopy, releaseSourceDots, sourceSummary } from "./source";
 
 // ndisc's cover marks, exported for the rest of the suite (nplay's Home grid).
 // Computed here rather than in Rust because the source colours live in this
@@ -18,17 +18,22 @@ export interface CoverMark {
   have: string;
   source: string;
   genres: string[];
+  /** One dot per source, in order (version 2); `color`/`partial` are the
+   *  first, for readers of version 1. */
+  sources: { name: string | null; color: string | null; partial: boolean }[];
 }
 
 export function coverMarkOf(r: Release): CoverMark | null {
   const dir = (r.filePath ?? "").trim();
   if (!dir) return null; // the join key: no folder, nothing to match
   const { have, source } = sourceSummary(r);
+  const sources = releaseSourceDots(r);
   return {
     dir,
     physical: r.medium === "physical",
-    color: releaseSourceColor(r),
+    color: sources[0]?.color ?? null,
     partial: digitalCopy(r) === "partial",
+    sources,
     have,
     source,
     genres: genreSlots(r).filter((g): g is string => !!g),

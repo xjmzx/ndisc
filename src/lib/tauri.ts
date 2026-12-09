@@ -27,6 +27,9 @@ export interface Release {
   // Null when uncategorised; the per-name colour lives in localStorage
   // ("ndisc.sources"). See sourceColor / releaseSourceColor in lib/source.ts.
   sourceLabel?: string | null;
+  /** Every source, in order (the first is `sourceLabel`), at most 5. See
+   *  docs/multi-source-design-2026-12-09.md. */
+  sourceLabels?: string[];
   // Per-release pairing override: null/undefined = auto (the default from its
   // source and files), true = forced paired (physical + digital), false =
   // forced solo.
@@ -2248,4 +2251,31 @@ export async function clearMissingIgnoredFolders(): Promise<number> {
  *  reality without an expensive re-scan. Clamped at 0. Returns the new count. */
 export async function decrementOrphaned(): Promise<number> {
   return invoke<number>("decrement_orphaned");
+}
+
+/** Every source of a release, in order (the first is its primary). Local-only:
+ *  never makes a published release stale. Returns the list as stored. */
+export async function setReleaseSources(releaseId: number, names: string[]): Promise<string[]> {
+  return invoke<string[]>("set_release_sources", { releaseId, names });
+}
+
+export interface AddSourceSummary {
+  added: number;
+  /** Already had that source. */
+  already: number;
+  /** Already had the maximum of 5. */
+  full: number;
+}
+
+/** Add one source to each of these releases that has room. */
+export async function addReleaseSource(releaseIds: number[], name: string): Promise<AddSourceSummary> {
+  return invoke<AddSourceSummary>("add_release_source", { releaseIds, name });
+}
+
+/** The cap on sources per release (the backend enforces it too). */
+export const MAX_SOURCES = 5;
+
+/** Releases with no source at all (in the open collection, if given). */
+export async function countReleasesWithoutSource(collectionId?: number): Promise<number> {
+  return invoke<number>("count_releases_without_source", { collectionId });
 }
