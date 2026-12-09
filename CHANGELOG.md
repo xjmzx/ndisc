@@ -23,6 +23,13 @@ wave; an app-only change bumps ndisc alone. See
 
 ## Unreleased
 
+### Added
+- **`cover-marks.json` for the rest of the suite.** ndisc writes the mark it
+  draws on each cover (medium, source colour or grey, partial copy, the hover
+  text, and the genre dots) to the suite directory, so nplay's Home grid can
+  draw the same mark. It's computed with the cover grids' own rules, after every
+  reload and every source-colour edit, and rewritten only when a mark changed.
+
 ## 0.16.2 — 2026-12-09
 
 ### Added

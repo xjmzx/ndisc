@@ -5634,6 +5634,66 @@ pub struct CatalogueManifest {
     pub releases: Vec<CatalogueRelease>,
 }
 
+/// One release's cover mark, as ndisc's own cover grids draw it: the medium
+/// ring, the source dot (colour, or none for grey; faded when the source gave
+/// only part of the digital copy) and the genre dots. Computed by ndisc's
+/// frontend, which holds the source colours (they live in its local storage,
+/// not the database) and the rules that combine them, so a reader drawing the
+/// same mark can't drift from ndisc's.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct CoverMark {
+    /// The release folder: the join key, as in catalogue.json.
+    pub dir: String,
+    pub physical: bool,
+    /// CSS colour of the source dot; None draws it grey.
+    pub color: Option<String>,
+    pub partial: bool,
+    /// The mark's hover text: what you have, and where it came from.
+    pub have: String,
+    pub source: String,
+    /// Up to five genre slugs, in ndisc's order (`--c-g-<slug>` colours them).
+    pub genres: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CoverMarksFile {
+    version: u32,
+    generated_at: i64,
+    releases: Vec<CoverMark>,
+}
+
+/// Write `cover-marks.json` to the suite directory, for players and readers
+/// that draw ndisc's cover marks (nplay). Rewritten only when a mark changed,
+/// so a reload that changes nothing doesn't touch the file. Returns whether it
+/// was written.
+#[tauri::command]
+fn write_cover_marks(mut marks: Vec<CoverMark>) -> Result<bool, String> {
+    marks.sort_by(|a, b| a.dir.cmp(&b.dir));
+    let dir = suite_shared_dir()?;
+    std::fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
+    let path = dir.join("cover-marks.json");
+    if let Ok(raw) = std::fs::read_to_string(&path) {
+        if let Ok(old) = serde_json::from_str::<CoverMarksFile>(&raw) {
+            if old.releases == marks {
+                return Ok(false);
+            }
+        }
+    }
+    let file = CoverMarksFile {
+        version: 1,
+        generated_at: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0),
+        releases: marks,
+    };
+    let json = serde_json::to_string_pretty(&file).map_err(|e| e.to_string())?;
+    std::fs::write(&path, json).map_err(|e| format!("write {}: {e}", path.display()))?;
+    Ok(true)
+}
+
 /// Write `catalogue.json` beside `published.json`. Every release that has a
 /// folder on disk (the join key); label/catalog are null when unset.
 fn write_catalogue_manifest(
@@ -16779,6 +16839,7 @@ pub fn run() {
             get_library_summary,
             decrement_orphaned,
             export_published_manifest,
+            write_cover_marks,
             sync_cover_to_disk,
             reconcile_published_covers,
             migrate_covers_to_blossom,

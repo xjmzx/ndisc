@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { exportCoverMarks } from "./lib/coverMarks";
+import { useSourceMetaVersion } from "./hooks/useSourceMeta";
 import {
   RotateCw,
   FolderOpen,
@@ -173,6 +175,16 @@ export default function App() {
   // feedback area of whichever Home card is open.
   const [stripError, setStripError] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
+  // Keep cover-marks.json (for nplay's Home grid) in step with the catalogue:
+  // after every reload and every source-colour edit, once things settle.
+  // Best-effort; the file is only rewritten when a mark changed.
+  const sourceMetaVersion = useSourceMetaVersion();
+  useEffect(() => {
+    const t = window.setTimeout(() => {
+      exportCoverMarks().catch(() => {});
+    }, 1500);
+    return () => window.clearTimeout(t);
+  }, [reloadKey, sourceMetaVersion]);
   const [dbPath, setDbPath] = useState<string | null>(null);
   const [dbError, setDbError] = useState<string | null>(null);
   const [appVersion, setAppVersion] = useState<string | null>(null);

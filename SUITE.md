@@ -127,7 +127,7 @@ alongside the project as its public face.
 ## Shared architecture conventions
 
 **The shared suite directory (per platform).** `published.json`,
-`catalogue.json` and `bpm.json` live in one directory that every app resolves
+`catalogue.json`, `cover-marks.json` and `bpm.json` live in one directory that every app resolves
 **identically** — deliberately OUTSIDE each app's private data dir, because the
 whole point is that the others can read it. `roots.json` is its config
 counterpart.
@@ -172,6 +172,13 @@ scan per source, and refuses to publish a clip of a release ndisc has locked —
 read from `catalogue.json` (version 2 carries `locked`). nplay (unreleased
 after 0.4.0) scans every source root into one library, each album tagged with
 its source, with a source filter in the header; BPM is keyed by root name.
+
+**`cover-marks.json` (ndisc, unreleased after 0.16.2).** ndisc writes the mark
+it draws on each cover — medium, source colour (null = grey), partial copy,
+hover text, genre slugs — keyed by release folder. Its frontend computes it,
+because the source colours live in its local storage. nplay's Home grid draws
+it; a reader that wants ndisc's exact mark should read this rather than
+re-deriving it.
 
 The consequence is asymmetric and only surfaces on the day the library moves,
 or a machine is rebuilt, or a drive letter changes: **`nplay` needs one config
