@@ -169,8 +169,9 @@ releases land in a locked collection. See `docs/library-roots-design-2026-12-08.
 ntree (unreleased after 0.4.9) reads the same file: it offers each source root
 with the clip tree that mirrors it (`type: "output"`, `mirrorOf`), keeps a saved
 scan per source, and refuses to publish a clip of a release ndisc has locked —
-read from `catalogue.json` (version 2 carries `locked`). nplay doesn't read the
-extra roots yet.
+read from `catalogue.json` (version 2 carries `locked`). nplay (unreleased
+after 0.4.0) scans every source root into one library, each album tagged with
+its source, with a source filter in the header; BPM is keyed by root name.
 
 The consequence is asymmetric and only surfaces on the day the library moves,
 or a machine is rebuilt, or a drive letter changes: **`nplay` needs one config
