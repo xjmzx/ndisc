@@ -23,6 +23,8 @@ wave; an app-only change bumps ndisc alone. See
 
 ## Unreleased
 
+## 0.17.0 — 2026-12-09
+
 ### Added
 - **`cover-marks.json` for the rest of the suite.** ndisc writes the mark it
   draws on each cover (medium, source colour or grey, partial copy, the hover
