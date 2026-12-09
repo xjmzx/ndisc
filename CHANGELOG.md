@@ -23,6 +23,8 @@ wave; an app-only change bumps ndisc alone. See
 
 ## Unreleased
 
+## 0.19.0 — 2026-12-10
+
 ### Added — sources on the wire (stage 2)
 
 - **Published releases carry their sources.** Each source goes out as one
