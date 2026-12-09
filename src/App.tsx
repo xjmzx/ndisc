@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { exportCoverMarks } from "./lib/coverMarks";
+import { exportCoverMarks, syncSourcePalette } from "./lib/coverMarks";
 import { useSourceMetaVersion } from "./hooks/useSourceMeta";
 import {
   RotateCw,
@@ -182,6 +182,8 @@ export default function App() {
   useEffect(() => {
     const t = window.setTimeout(() => {
       exportCoverMarks().catch(() => {});
+      // The colours the published `acquired` tags carry.
+      syncSourcePalette().catch(() => {});
     }, 1500);
     return () => window.clearTimeout(t);
   }, [reloadKey, sourceMetaVersion]);

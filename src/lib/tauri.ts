@@ -367,8 +367,8 @@ export async function setReleaseLabel(
   return invoke("set_release_label", { releaseId, value });
 }
 
-// Set/clear a release's acquisition-source category. Local-only provenance —
-// does NOT mark a published release stale (the backend skips mark_unpublished).
+// Set/clear a release's acquisition source, replacing the list with this one.
+// Sources are published (`acquired` tags), so a published release goes stale.
 export async function setReleaseSource(
   releaseId: number,
   value: string | null,
@@ -2253,8 +2253,9 @@ export async function decrementOrphaned(): Promise<number> {
   return invoke<number>("decrement_orphaned");
 }
 
-/** Every source of a release, in order (the first is its primary). Local-only:
- *  never makes a published release stale. Returns the list as stored. */
+/** Every source of a release, in order (the first is its primary). Published as
+ *  `acquired` tags, so a published release goes stale. Returns the list as
+ *  stored. */
 export async function setReleaseSources(releaseId: number, names: string[]): Promise<string[]> {
   return invoke<string[]>("set_release_sources", { releaseId, names });
 }

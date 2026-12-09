@@ -304,8 +304,8 @@ export function BatchEditView({
     return () => window.removeEventListener("keydown", onKey);
   }, [selected.size]);
 
-  // Apply one value to every ticked release, one at a time. Source is
-  // local-only (no republish); label and notes are published data, so those
+  // Apply one value to every ticked release, one at a time. Sources, label and
+  // notes are all published data (sources as `acquired` tags), so those
   // rows join the republish queue. An empty value clears the field.
   async function applyToSelected(field: BulkField, raw: string) {
     const value = raw.trim() === "" ? null : raw.trim();
@@ -321,8 +321,10 @@ export function BatchEditView({
           const cur = releaseSources(r);
           if (cur.length < MAX_SOURCES && !cur.some((n) => n.toLowerCase() === value.toLowerCase())) {
             const next = [...cur, value];
-            patchRow(r.id, { sourceLabels: next, sourceLabel: next[0] });
-            touch(r.id);
+            const id = r.id;
+            patchRow(id, { sourceLabels: next, sourceLabel: next[0], lastPublishedAt: null, lastPublishedNaddr: null });
+            setEditedIds((s) => new Set(s).add(id));
+            touch(id);
           }
         }
         if (res.already || res.full) {
@@ -355,7 +357,13 @@ export function BatchEditView({
       if (field === "sourceLabel") {
         // "Set source" replaces every source with this one.
         await setReleaseSource(id, value);
-        patchRow(id, { sourceLabel: value, sourceLabels: value ? [value] : [] });
+        patchRow(id, {
+          sourceLabel: value,
+          sourceLabels: value ? [value] : [],
+          lastPublishedAt: null,
+          lastPublishedNaddr: null,
+        });
+        setEditedIds((s) => new Set(s).add(id));
       } else {
         if (field === "label") {
           await setReleaseLabel(id, value);
@@ -567,13 +575,16 @@ export function BatchEditView({
                       }
                       onCommit={async (next) => {
                         if (c.key === "sourceLabel") {
-                          // Acquisition source is LOCAL-ONLY — not on the wire,
-                          // so no publish-marker clear and no republish queue.
+                          // Sources are on the wire as `acquired` tags, so the
+                          // release joins the republish queue below.
                           // The cell is the PRIMARY source: replace the first,
                           // keep the rest (docs/multi-source-design-2026-12-09.md).
                           const rest = releaseSources(r).slice(1);
                           const saved = await setReleaseSources(r.id!, next ? [next, ...rest] : rest);
                           patchRow(r.id!, { sourceLabels: saved, sourceLabel: saved[0] ?? null });
+                          // Sources are published (`acquired` tags): republish.
+                          patchRow(r.id!, { lastPublishedAt: null, lastPublishedNaddr: null });
+                          setEditedIds((s) => new Set(s).add(r.id!));
                           touch(r.id!);
                           return;
                         }

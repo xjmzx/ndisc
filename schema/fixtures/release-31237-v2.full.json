@@ -1,5 +1,5 @@
 {
-  "_comment": "Reference kind:31237 release event conforming to release.v2.json — every optional tag populated, including the additive `tracks`, `discs` and `video` tags (2026-06), and all five genre slots (cap raised 3 → 5 in the 2026-11 round). The slots cover every genre family: ambient (acoustic), techno (electronic), dub (bridge), minimal (electronic, 2026-11) and abstract (tertiary, 2026-11). Slot order = priority, first = primary. All 41 active slugs are pure peers — any combination across families is valid; meaning composes by stacking slugs.",
+  "_comment": "Reference kind:31237 release event conforming to release.v2.json — every optional tag populated, including the additive `tracks`, `discs` and `video` tags (2026-06), three `acquired` sources (2026-12: a coloured one, a partial one and a grey one), and all five genre slots (cap raised 3 → 5 in the 2026-11 round). The slots cover every genre family: ambient (acoustic), techno (electronic), dub (bridge), minimal (electronic, 2026-11) and abstract (tertiary, 2026-11). Slot order = priority, first = primary. All 41 active slugs are pure peers — any combination across families is valid; meaning composes by stacking slugs.",
   "kind": 31237,
   "content": "First three albums, remastered.",
   "tags": [
@@ -19,6 +19,9 @@
     ["country", "UK"],
     ["condition", "Near Mint (NM or M-)"],
     ["source", "https://www.discogs.com/release/12345"],
+    ["acquired", "Bandcamp", "#1da0c3"],
+    ["acquired", "Apple Music", "#fa2d48", "partial"],
+    ["acquired", "Record Store", ""],
     ["i", "discogs:release:12345"],
     ["i", "musicbrainz:release:0000-aphex-saw8592"],
     ["image", "https://i.nostr.build/example.jpg"],

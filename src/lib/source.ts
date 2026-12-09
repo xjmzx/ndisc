@@ -394,3 +394,17 @@ export function sourceRepeatsId(r: Release): boolean {
 export function isHttpUrl(s: string | null | undefined): boolean {
   return !!s && (s.startsWith("http://") || s.startsWith("https://"));
 }
+
+/** The source colours to publish, as the backend wants them: name key
+ *  ("(partial)" off, lower-cased) → "#rrggbb", for the given names plus every
+ *  seeded platform. A name that draws grey (neutral, or no colour) is left out.
+ *  The `acquired` tags on the wire carry these (docs/multi-source-design). */
+export function sourcePalette(names: string[]): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const n of [...names, ...SOURCE_PLATFORMS.map((p) => p.label)]) {
+    const key = sourceKey(n);
+    const c = sourceColor(n);
+    if (key && c && /^#[0-9a-f]{6}$/i.test(c)) out[key] = c.toLowerCase();
+  }
+  return out;
+}

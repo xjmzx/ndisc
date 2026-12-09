@@ -1,7 +1,7 @@
 # Changelog
 
-**Contract:** `release.v2` @ `1c3169bbb4a9333d1597c632c1f8b1681a613712f615bbff40e348caddb32fdf`
-(2026-11b genre round — 74 active slugs in three groups, up to 5 genre slots)
+**Contract:** `release.v2` @ `b2e2524831d1d92595972024363b757e65fd0ba9c60d8ee17ecdabd6dbffcda8`
+(2026-12 additive `acquired` tag — one per source; 2026-11b genre round — 74 active slugs, up to 5 genre slots)
 
 **Feed contract:** `feed.v1` @ `077fe7a6f70831ccf7c9640185c29e0b9c289ea22a1e4283064a1803ed1ea50c`
 (kind:31239 feed-note channel — frozen 2026-06-23, pinned by `mod schema_feed_v1`)
@@ -22,6 +22,28 @@ wave; an app-only change bumps ndisc alone. See
 [`schema/README.md`](schema/README.md) → "Versioning & release cycle".
 
 ## Unreleased
+
+### Added — sources on the wire (stage 2)
+
+- **Published releases carry their sources.** Each source goes out as one
+  `acquired` tag, in order: `["acquired", <name>, <colour>, "partial"?]`, with
+  your own name for it and the dot colour you chose (`""` for grey). glmps and
+  nview draw one dot per tag. Design: `docs/multi-source-design-2026-12-09.md`.
+- **Contract:** `release.v2` amended additively (optional, repeatable
+  `acquired` tag, up to five); SHA `1c3169bb…` → `b2e2524c…`. The v2 full
+  fixture gains three `acquired` tags. glmps (all three forks) and nview
+  re-vendor in the same wave.
+- The source colours, which live in this window's storage, are handed to the
+  backend (`set_source_palette`) after every reload and colour edit, and kept
+  in the config, so a publish carries them even before the window has synced.
+
+### Changed
+
+- **Changing a release's sources now makes a published release stale**,
+  like any other published field (card, batch Set/Add source). Changing a
+  source's *colour* doesn't mark anything stale: republish to update readers.
+- Releases published before this carry no `acquired` tags until republished;
+  ndisc's relay check will show them as differing from the relays until then.
 
 ## 0.18.0 — 2026-12-09
 

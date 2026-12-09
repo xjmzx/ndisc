@@ -691,7 +691,9 @@ export function ReleaseDetail({
   async function onChangeSources(names: string[]) {
     if (!release.id) return;
     const saved = await setReleaseSources(release.id, names);
-    onChanged({ ...release, sourceLabels: saved, sourceLabel: saved[0] ?? null });
+    // Sources are published now (the `acquired` tags): a published release
+    // goes stale, like any other published field.
+    applyEdit({ sourceLabels: saved, sourceLabel: saved[0] ?? null });
   }
 
   // Whether you also have this release in the other medium. Local-only,

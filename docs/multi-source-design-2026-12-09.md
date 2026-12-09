@@ -2,7 +2,8 @@
 
 **Status:** agreed with the user in conversation on 2026-12-09: **local
 first, wire later**. **Stage 1 was built on 2026-12-09** (ndisc, unreleased
-after 0.17.0; nplay, unreleased after 0.6.0). Stage 2 is not started.
+after 0.17.0; nplay, unreleased after 0.6.0). **Stage 2 was built on
+2026-12-10** (§ 6): the `acquired` tag, see the end of this note.
 
 Built as written, with two changes:
 - **The Apple Music importer is unchanged.** It never overwrote a source; it
@@ -176,3 +177,23 @@ Not designed here; recorded so stage 1 doesn't block it.
     three boxes, which were planned before that republish.
 - Stage 1's `source_labels` is what stage 2 would publish from, so nothing
   built now is thrown away.
+
+### Stage 2 as built (2026-12-10)
+
+Decided with the user on 2026-12-09/10:
+- **Publish the name and the colour.** Users name their own sources and pick
+  their own colours, so readers draw what they're given; there is no fixed
+  list on the reader side.
+- **Republish later**, after the Apple Music XML import on macOS and the
+  Bandcamp tally across the three machines.
+
+The tag: `["acquired", <name>, <colour>, "partial"?]`, one per source, in
+order, at most five. `<name>` has any "(partial)" suffix taken off (the fourth
+element says it); `<colour>` is `#rrggbb` or `""` for grey. Added to
+`release.v2.json` as an optional repeatable tag (additive amendment, new SHA),
+re-vendored by glmps (three forks) and nview. Readers fall back to the `source`
+link's platform when a release has no `acquired` tags.
+
+Source edits now mark a published release stale. A colour change does not
+(it would touch every release from that source); republish to carry it.
+

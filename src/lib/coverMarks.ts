@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
-import { genreSlots, listReleases, type Release } from "./tauri";
-import { digitalCopy, releaseSourceDots, sourceSummary } from "./source";
+import { genreSlots, listDistinctSources, listReleases, type Release } from "./tauri";
+import { digitalCopy, releaseSourceDots, sourcePalette, sourceSummary } from "./source";
 
 // ndisc's cover marks, exported for the rest of the suite (nplay's Home grid).
 // Computed here rather than in Rust because the source colours live in this
@@ -45,4 +45,11 @@ export async function exportCoverMarks(): Promise<boolean> {
   const releases = await listReleases();
   const marks = releases.map(coverMarkOf).filter((m): m is CoverMark => m !== null);
   return invoke<boolean>("write_cover_marks", { marks });
+}
+
+/** Hand the source colours to the backend, which puts them in the published
+ *  `acquired` tags. */
+export async function syncSourcePalette(): Promise<void> {
+  const names = (await listDistinctSources()).map((s) => s.name);
+  await invoke("set_source_palette", { palette: sourcePalette(names) });
 }

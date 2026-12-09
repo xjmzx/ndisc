@@ -368,7 +368,7 @@ The shared data spine. `ndisc` publishes it; the others read and/or react.
 
 | Kind | Name | What it is | Publisher(s) | Reader(s) |
 |------|------|-----------|--------------|-----------|
-| **31237** | `release.v2` | A release (parameterized-replaceable; `d`-tag identity; genre / `tracks` / `discs` / `video` tags) | ndisc | nview, glmps, feed refs |
+| **31237** | `release.v2` | A release (parameterized-replaceable; `d`-tag identity; genre / `tracks` / `discs` / `video` / `acquired` tags) | ndisc | nview, glmps, feed refs |
 | **31238** | `labels.v1` | Record-label registry / metadata (image, optional `parent` for sublabels) | ndisc | nview, glmps |
 | **31239** | `feed.v1` | Feed-note channel (frozen contract; optional release `a`-ref) | owner (ndisc) | nplay (Current), nview, ntree, nsmpl |
 | **30000** | NIP-51 list | Contributor registry (`d=glmps:contributors`) | ndisc | all |

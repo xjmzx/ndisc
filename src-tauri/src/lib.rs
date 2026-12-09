@@ -2206,10 +2206,9 @@ fn set_release_catalog_number(
     Ok(())
 }
 
-// Set (or clear, on empty/None) a release's acquisition-source category. This
-// is local-only provenance and is NOT carried in the kind:31237 event, so it
-// deliberately does NOT call mark_unpublished — re-tagging where you bought a
-// record must not make its published release stale.
+// Set (or clear, on empty/None) a release's acquisition source, replacing the
+// whole list with this one. Since 2026-12 sources are published (one
+// `acquired` tag each, see `acquired_tags`), so a published release goes stale.
 #[tauri::command]
 fn set_release_source(
     app: tauri::AppHandle,
@@ -2219,11 +2218,15 @@ fn set_release_source(
     // Replaces the whole list with this one source (or none): the meaning it
     // has always had, from the days of one source per release.
     let names: Vec<String> = normalize_field(value).into_iter().collect();
-    write_sources(&open(&app)?, release_id, &names)
+    let conn = open(&app)?;
+    write_sources(&conn, release_id, &names)?;
+    // Sources are published (the `acquired` tags), so a published release is
+    // now stale.
+    mark_unpublished(&conn, release_id)
 }
 
-/// Every source of a release, in order (the first is the primary). Local-only,
-/// like `set_release_source`: never makes a published release stale.
+/// Every source of a release, in order (the first is the primary). Published as
+/// `acquired` tags, so a published release goes stale.
 #[tauri::command]
 fn set_release_sources(
     app: tauri::AppHandle,
@@ -2233,6 +2236,7 @@ fn set_release_sources(
     let conn = open(&app)?;
     let clean = clean_sources(&names)?;
     write_sources(&conn, release_id, &clean)?;
+    mark_unpublished(&conn, release_id)?;
     Ok(clean)
 }
 
@@ -2260,6 +2264,7 @@ fn add_release_source(
         } else {
             list.push(name.clone());
             write_sources(&tx, id, &list)?;
+            mark_unpublished(&tx, id)?;
             out.added += 1;
         }
     }
@@ -9471,6 +9476,101 @@ fn push_tag(tags: &mut Vec<Tag>, name: &str, value: &str) -> Result<(), String> 
 /// emitter and start reporting phantom differences — or, worse, miss real ones.
 /// There is exactly one definition of "what this release looks like on the
 /// wire", and it lives here.
+// ---------------------------------------------------------------------------
+// Published sources (docs/multi-source-design-2026-12-09.md, stage 2)
+//
+// Each source of a release goes on the wire as one `acquired` tag, in order:
+//   ["acquired", <name>, <colour>, "partial"?]
+// <name> is the source's own name with any "(partial)" suffix taken off (the
+// fourth element says it instead); <colour> is its dot colour as "#rrggbb", or
+// "" for grey. Names and colours are the user's own, so a reader must draw
+// what it's given rather than look them up in a list.
+//
+// The colours live in the frontend (its local storage: seeds plus the user's
+// overrides), so the frontend hands them over with `set_source_palette`. They
+// are kept in the config, so a publish works before the window has synced.
+// ---------------------------------------------------------------------------
+
+static SOURCE_PALETTE: std::sync::OnceLock<std::sync::RwLock<HashMap<String, String>>> =
+    std::sync::OnceLock::new();
+
+fn source_palette() -> &'static std::sync::RwLock<HashMap<String, String>> {
+    SOURCE_PALETTE.get_or_init(|| std::sync::RwLock::new(HashMap::new()))
+}
+
+/// The key a source's colour is looked up by, as the frontend's `sourceKey`:
+/// the "(partial)" suffix off, trimmed, lower-cased.
+fn source_key(name: &str) -> (String, bool) {
+    const SUFFIX: &str = "(partial)";
+    let t = name.trim();
+    let cut = t.len().saturating_sub(SUFFIX.len());
+    if t.len() >= SUFFIX.len() && t.is_char_boundary(cut) && t[cut..].eq_ignore_ascii_case(SUFFIX) {
+        return (t[..cut].trim().to_string(), true);
+    }
+    (t.to_string(), false)
+}
+
+fn valid_hex_colour(c: &str) -> Option<String> {
+    let c = c.trim();
+    (c.len() == 7 && c.starts_with('#') && c[1..].chars().all(|x| x.is_ascii_hexdigit()))
+        .then(|| c.to_lowercase())
+}
+
+/// The frontend's source colours: name key → "#rrggbb". Names that draw grey
+/// are simply absent. Replaces the table, in memory and in the config.
+#[tauri::command]
+fn set_source_palette(app: tauri::AppHandle, palette: HashMap<String, String>) -> Result<(), String> {
+    let clean: HashMap<String, String> = palette
+        .into_iter()
+        .filter_map(|(k, v)| {
+            let key = k.trim().to_lowercase();
+            valid_hex_colour(&v).filter(|_| !key.is_empty()).map(|c| (key, c))
+        })
+        .collect();
+    if let Ok(mut g) = source_palette().write() {
+        *g = clean.clone();
+    }
+    write_config_patch(&app, &[("sourcePalette", serde_json::json!(clean))])
+}
+
+fn load_source_palette(app: &tauri::AppHandle) {
+    let saved: HashMap<String, String> = read_config(app)
+        .get("sourcePalette")
+        .and_then(|v| serde_json::from_value(v.clone()).ok())
+        .unwrap_or_default();
+    if let Ok(mut g) = source_palette().write() {
+        *g = saved;
+    }
+}
+
+/// The `acquired` tags for a release's sources, in order.
+fn acquired_tags(r: &Release) -> Vec<Vec<String>> {
+    let names: Vec<String> = if r.source_labels.is_empty() {
+        r.source_label.iter().cloned().collect()
+    } else {
+        r.source_labels.clone()
+    };
+    let palette = source_palette().read().ok();
+    names
+        .iter()
+        .filter_map(|n| {
+            let (base, partial) = source_key(n);
+            if base.is_empty() {
+                return None;
+            }
+            let colour = palette
+                .as_ref()
+                .and_then(|p| p.get(&base.to_lowercase()).cloned())
+                .unwrap_or_default();
+            let mut t = vec!["acquired".to_string(), base, colour];
+            if partial {
+                t.push("partial".to_string());
+            }
+            Some(t)
+        })
+        .collect()
+}
+
 fn release_wire_form(r: &Release) -> Result<(Vec<Tag>, String), String> {
     let d = release_d_tag(r.id.unwrap_or_default());
     let mut tags: Vec<Tag> = Vec::new();
@@ -9556,6 +9656,12 @@ fn release_wire_form(r: &Release) -> Result<(Vec<Tag>, String), String> {
     // video; A/V-unaware consumers ignore it. See video-incubation note.
     if let Some(vc) = r.video_count.filter(|&n| n > 0) {
         push_tag(&mut tags, "video", &vc.to_string())?;
+    }
+
+    // v2 additive (2026-12): one `acquired` tag per source, in order. See
+    // `acquired_tags` above.
+    for t in acquired_tags(r) {
+        tags.push(Tag::parse(t).map_err(|e| e.to_string())?);
     }
 
     let content = r.notes.clone().unwrap_or_default();
@@ -16959,6 +17065,8 @@ pub fn run() {
             // The legacy migrations touch the real release data dir + `ndisc`
             // keychain. Skip them entirely in debug builds so `tauri dev`
             // never reads or writes the installed app's data.
+            // The source colours the `acquired` tags carry (see set_source_palette).
+            load_source_palette(&app.handle());
             if !cfg!(debug_assertions) {
                 if let Err(e) = migrate_legacy_data_dir(&app.handle()) {
                     eprintln!("ndisc: data-dir migration error: {}", e);
@@ -16994,6 +17102,7 @@ pub fn run() {
             set_release_label,
             set_release_source,
             set_release_sources,
+            set_source_palette,
             count_releases_without_source,
             add_release_source,
             set_release_paired,
@@ -17667,6 +17776,33 @@ mod schema_v2 {
                 slug
             );
         }
+    }
+
+    #[test]
+    fn every_emitted_tag_is_declared_in_the_contract_acquired_included() {
+        let v: serde_json::Value =
+            serde_json::from_str(include_str!("../../schema/release.v2.json")).unwrap();
+        let declared = v["kinds"]["release"]["tags"].as_object().unwrap();
+        let mut r = base_v2_release();
+        r.year = Some(1992);
+        r.label = Some("Apollo".into());
+        r.source = Some("https://www.discogs.com/release/12345".into());
+        r.genre_primary = Some("ambient".into());
+        r.track_total = Some(12);
+        r.source_labels = vec!["Bandcamp".into(), "Apple Music (partial)".into()];
+        r.source_label = Some("Bandcamp".into());
+        let (tags, _) = release_wire_form(&r).unwrap();
+        let mut saw_acquired = 0;
+        for t in &tags {
+            let name = t.as_slice()[0].as_str();
+            assert!(declared.contains_key(name), "emitted tag `{name}` is not in release.v2.json");
+            if name == "acquired" {
+                saw_acquired += 1;
+                let parts = t.as_slice();
+                assert!(parts.len() == 3 || (parts.len() == 4 && parts[3] == "partial"));
+            }
+        }
+        assert_eq!(saw_acquired, 2);
     }
 
     #[test]
@@ -18683,6 +18819,53 @@ mod multi_source_tests {
             .map(Result::unwrap)
             .collect();
         assert_eq!(counts, vec![("Apple Music".into(), 2), ("Bandcamp".into(), 1)]);
+    }
+}
+
+#[cfg(test)]
+mod acquired_tag_tests {
+    use super::*;
+
+    fn rel(labels: &[&str]) -> Release {
+        let mut r: Release = serde_json::from_value(serde_json::json!({
+            "artist": "A", "title": "T"
+        }))
+        .unwrap();
+        r.source_labels = labels.iter().map(|s| s.to_string()).collect();
+        r.source_label = r.source_labels.first().cloned();
+        r
+    }
+
+    #[test]
+    fn each_source_is_one_tag_in_order_with_colour_and_partial() {
+        if let Ok(mut g) = source_palette().write() {
+            g.insert("bandcamp".into(), "#1da0c3".into());
+            g.insert("apple music".into(), "#fa2d48".into());
+        }
+        let tags = acquired_tags(&rel(&["Bandcamp", "Apple Music (partial)", "Record Store", "My Shop"]));
+        assert_eq!(
+            tags,
+            vec![
+                vec!["acquired", "Bandcamp", "#1da0c3"],
+                vec!["acquired", "Apple Music", "#fa2d48", "partial"],
+                vec!["acquired", "Record Store", ""],
+                vec!["acquired", "My Shop", ""],
+            ]
+            .into_iter()
+            .map(|v| v.into_iter().map(String::from).collect::<Vec<_>>())
+            .collect::<Vec<_>>()
+        );
+        assert!(acquired_tags(&rel(&[])).is_empty());
+    }
+
+    #[test]
+    fn source_keys_strip_partial_safely() {
+        assert_eq!(source_key("Apple Music (Partial)"), ("Apple Music".into(), true));
+        assert_eq!(source_key("  Bandcamp "), ("Bandcamp".into(), false));
+        assert_eq!(source_key("Ünïcödé (partial)"), ("Ünïcödé".into(), true));
+        assert_eq!(source_key("é"), ("é".into(), false));
+        assert_eq!(valid_hex_colour("#ABCDEF"), Some("#abcdef".into()));
+        assert_eq!(valid_hex_colour("red"), None);
     }
 }
 
