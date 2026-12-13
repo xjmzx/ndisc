@@ -18,7 +18,7 @@ remote signer, the design language, and the roadmap. Each app also ships its own
 The name says which rules apply. Two kinds of app read this document:
 
 - **`n*` apps are the suite** (ndisc, nplay, ntree, nsmpl, nview, nping, nref,
-  nchat…). *Shared design language* below applies to them **strictly**: the
+  nchat, nid…). *Shared design language* below applies to them **strictly**: the
   palette, the top-bar and library grammars, squared corners and the other
   form rules. A departure is a change to this document first, not a local
   exception.
@@ -85,6 +85,7 @@ as a convenience, never the record.
 | **nview** | Mobile viewer (read + react) | Capacitor · React | Reads releases/labels/feed; reacts via NIP-46 |
 | **nping** | Nostr relay connectivity tester | Tauri 2 · React | No keys — tests relays |
 | **nref** | Reference browser for event kinds + NIPs | Tauri 2 · React | None — no keys, no relays; reads two local git checkouts |
+| **nid** | Nostr identity tool: npub scan, event republisher, profile publisher | Tauri 2 · React | Publishes profiles (kind 0); republishes already-signed events between relays |
 | **nchat** | Private direct messages | Tauri 2 · React | NIP-17 gift-wrapped DMs; whitelist-only |
 | **nsign** | The suite's remote signer (headless daemon) | Rust · rust-nostr | Holds the key; answers NIP-46; asks a person via the approval channel |
 | **nbridge** | Relay viewer + the signer's **monitor** | SwiftUI (macOS) · native per platform | Shows signer traffic; approves or denies requests; holds its own key, never the signer's |
@@ -101,6 +102,12 @@ list (`nref/src/lib/suite.ts`) that mirrors the wire-contract table below —
 **a contract change that adds, drops or renumbers a kind needs that file
 updated too.** As of its first release the public registry lists none of
 31237 / 31238 / 31239.
+
+`nid` (2026-12-13) brings the `npub` and `blst` web apps into one desktop window
+and adds a profile publisher. It is off the catalogue spine: it reads any
+author's events and neither emits nor interprets a release. Its repo is
+[`macos-node/nid`](https://github.com/macos-node/nid), and that is its permanent
+home.
 
 ---
 
@@ -413,6 +420,12 @@ whitelists by author pubkey), and therefore **can never carry nchat traffic** �
 not a misconfiguration but a structural incompatibility, worth knowing before
 anyone points the suite's own hub at the messenger.
 
+**Profiles (outside the spine).** `nid` publishes kind **0**, the profile. It is
+replaceable and published whole, so a field left out is a field deleted: an
+edit is merged into the newest profile found. `nid` can also republish events
+of any kind from one relay to another. Those keep their original signature, so
+it needs no key and authors nothing.
+
 **Contract governance.** Two frozen, SHA-pinned contracts — `release.v2` and
 `feed.v1` — live in [`schema/`](schema/). A contract change is a **coordinated
 wave**: the publisher bumps the SHA and every consumer re-vendors it in the same
@@ -446,7 +459,9 @@ relays — the real "a relay each" model) is the eventual vision but **deferred*
 relays stay manually configured for now. **The hub is `relay.nfunc.xyz`**, and
 since 2026-11-05 it is the **only** default relay in every app: `relay.fizx.uk`
 went with the fizx box, and each app that saves a relay list carries a one-shot
-migration that rewrites it out.
+migration that rewrites it out. **`nid` is the exception:** finding and copying
+one person's events across relays is its job, so it starts with several public
+relays besides the hub.
 
 **`CLAUDE.md` lives in three tiers, and only one of them is publishable.**
 Every repo here is public or may become public, so the split is a safety
@@ -477,7 +492,7 @@ command with a real host in it — is machine-local, because the sensitive half
 decides.
 
 **Signing paths.** Local `nsec` in the OS keyring → `ndisc`, `ntree`, `nsmpl`,
-`nchat`.
+`nchat`, `nid` (profiles only).
 Remote NIP-46 signer (`nsign`) → `nview`, `glmps`. No keys (read-only / connectivity only) →
 `nplay`, `nping`. **One key per person (decided 2026-07-19):** the desktop tools
 sign with the **same** `nsec` (one person = one `npub`) so "my clips/samples"
@@ -487,7 +502,8 @@ exception**, not a lapse: it holds several identities at once because a
 correspondent list mixes people with bots, and keeping the key that signs an
 alert separate from the one that signs a personal message is the point of the
 app. The rule is about reconciling *authored catalogue data* under one pubkey —
-which `nchat` publishes none of.
+which `nchat` publishes none of. `nid` remembers several npubs for the same kind
+of reason: it looks after profiles, not catalogue data.
 
 ---
 
