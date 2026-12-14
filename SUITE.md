@@ -376,10 +376,18 @@ records a label's art file should do the same, or record the stem.
   push there publishes a signed event that cannot be recalled, so a private repo
   stays off it. For the same reason gtrack (0.1.20 on) marks everything in
   `~/code_ngit` as `no push`.
-- **A push to GitHub does not update grasp**, so the mirror can fall behind and
-  is brought up to date by a deliberate push. Judge that after a `git fetch`,
-  not from a fresh clone: our grasp listings name GitHub as a second source, so
-  a new clone can arrive with commits the grasp server does not have yet.
+- **Grasp is updated once per minor release, not one-to-one (2026-12-14).** A
+  push to GitHub does not update grasp, and it is meant to lag. As the last step
+  of a minor release (0.8 to 0.9), pull `main` from GitHub into the
+  `~/code_ngit` clone, then push `main` and the new tag to grasp. Patch releases
+  and documentation wait for the next one. Two exceptions:
+  - a security fix, a data-loss bug or a wire-contract change goes straight away;
+  - an app still in beta is pushed with any beta meant for other people to use.
+- **Between releases, leave the `~/code_ngit` clones alone**, so gtrack shows
+  nothing unpushed there. It will not say when a mirror is due either. Judge a
+  mirror after a `git fetch`, not from a fresh clone: our grasp listings name
+  GitHub as a second source, so a new clone can arrive with commits the grasp
+  server does not have yet.
 
 ---
 
