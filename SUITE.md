@@ -366,6 +366,20 @@ records a label's art file should do the same, or record the stem.
   also turned up an orphan the old HTTPS remote had been hiding in plain sight:
   `adjmx/sveltekit-gh-pages` no longer exists, which only became legible once
   the remote named an account and the error stopped being a generic 404.
+- **For the time being, our own work is mirrored from GitHub to grasp (git over
+  Nostr): pull from GitHub, push to grasp (2026-12-14).** Anything of ours on
+  grasp is therefore also a GitHub repository. We develop in `~/code_gh`, and
+  GitHub Actions builds the releases. `~/code_ngit` holds the grasp clones and
+  is not where our work starts. It may also hold mirrors of other people's
+  projects, such as `nips`; this rule does not cover those.
+- **It does not run the other way.** Not every GitHub repo belongs on grasp. A
+  push there publishes a signed event that cannot be recalled, so a private repo
+  stays off it. For the same reason gtrack (0.1.20 on) marks everything in
+  `~/code_ngit` as `no push`.
+- **A push to GitHub does not update grasp**, so the mirror can fall behind and
+  is brought up to date by a deliberate push. Judge that after a `git fetch`,
+  not from a fresh clone: our grasp listings name GitHub as a second source, so
+  a new clone can arrive with commits the grasp server does not have yet.
 
 ---
 
