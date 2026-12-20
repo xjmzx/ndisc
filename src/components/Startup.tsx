@@ -15,7 +15,9 @@ import {
   getDiscogsTokenStatus,
   getLibraryRoot,
   getLibraryRoots,
+  getLibrarySummary,
   getNpub,
+  getStats,
   importDiscogsCsv,
   importAppleXml,
   importKeypair,
@@ -198,12 +200,25 @@ const ORDER: RowId[] = ["db", "library", "key", "relay", "blossom", "catalogue"]
 
 // Pacing. The checks themselves finish in a few milliseconds, which reads as a
 // flicker rather than a checklist. Each row gets a short beat, and a clean pass
-// stays on screen briefly before the app opens: about 3 seconds in all, well
-// inside the agreed budget (the slow part of a launch is the app loading a
-// large catalogue afterwards, not this).
-const ROW_MS = 300;
-const HOLD_MS = 1200;
+// stays on screen long enough to read the totals before the app opens: about
+// 4.5 seconds in all, well inside the agreed budget (the slow part of a launch
+// is the app loading a large catalogue afterwards, not this). Skip is there
+// from the moment the database is open, for anyone who would rather not wait.
+const ROW_MS = 400;
+const HOLD_MS = 2000;
 const pace = () => new Promise((r) => setTimeout(r, ROW_MS));
+
+interface Totals {
+  artists: number;
+  releases: number;
+  tracks: number;
+}
+
+// The same two queries as the app's header bar, so the numbers agree with it.
+async function readTotals(): Promise<Totals> {
+  const [stats, summary] = await Promise.all([getStats(), getLibrarySummary()]);
+  return { artists: stats.uniqueArtists, releases: stats.total, tracks: summary.tracks };
+}
 
 function StartupCheck({
   status: initialStatus,
@@ -221,6 +236,7 @@ function StartupCheck({
   );
   const [running, setRunning] = useState(true);
   const [fixing, setFixing] = useState<RowId | null>(null);
+  const [totals, setTotals] = useState<Totals | null>(null);
   const firstRun = useRef(true);
 
   function set(id: RowId, state: RowState, detail: string, noFix = false) {
@@ -230,6 +246,14 @@ function StartupCheck({
   async function finish() {
     if (version) await setLastSeenVersion(version).catch(() => {});
     onDone();
+  }
+
+  // Skipping mid-run doesn't record the version. The run carries on unseen and
+  // records it only on a clean pass, so after an upgrade a failed reachability
+  // test is shown again next launch rather than lost.
+  function skip() {
+    if (running) onDone();
+    else finish();
   }
 
   // `network`: test relay/Blossom reachability too (first launch after an
@@ -334,14 +358,17 @@ function StartupCheck({
     // 6. Catalogue
     if (dbOk) {
       const now = await startupStatus().catch(() => s);
-      const n = now.releases ?? 0;
       const l = now.labels;
-      put(
-        "catalogue",
-        "ok",
-        `${n.toLocaleString()} release${n === 1 ? "" : "s"}` +
-          (l == null ? "" : ` / ${l.toLocaleString()} label${l === 1 ? "" : "s"}`),
-      );
+      // The totals are information, not a check: without them the row falls
+      // back to the release count it already has.
+      const t = await readTotals().catch(() => null);
+      setTotals(t);
+      const n = now.releases ?? 0;
+      const parts = [
+        t ? null : `${n.toLocaleString()} release${n === 1 ? "" : "s"}`,
+        l == null ? null : `${l.toLocaleString()} label${l === 1 ? "" : "s"}`,
+      ];
+      put("catalogue", "ok", parts.filter(Boolean).join(" / "));
     } else {
       put("catalogue", "fail", "The database didn't open");
     }
@@ -363,6 +390,8 @@ function StartupCheck({
 
   const blocked = rows.some((r) => r.state === "fail");
   const allOk = rows.every((r) => r.state === "ok");
+  // Only the database can block the app, so Skip waits for that and no more.
+  const canSkip = (running || allOk) && rows.some((r) => r.id === "db" && r.state === "ok");
 
   return (
     <div>
@@ -403,6 +432,26 @@ function StartupCheck({
           </li>
         ))}
       </ul>
+      {/* Holds its place from the start, so the card doesn't jump when the
+          numbers land. */}
+      <dl className="mt-3 grid grid-cols-3 rounded-md bg-surface divide-x-2 divide-panel text-center">
+        <Total label="Artists" value={totals?.artists} />
+        <Total label="Releases" value={totals?.releases} />
+        <Total label="Tracks" value={totals?.tracks} />
+      </dl>
+      {(running || allOk) && (
+        <div className="mt-4 flex justify-end">
+          <button
+            onClick={skip}
+            className={cn(
+              "px-3 py-1.5 rounded-md text-xs bg-surface hover:bg-surfaceHover",
+              !canSkip && "invisible",
+            )}
+          >
+            Skip
+          </button>
+        </div>
+      )}
       {!running && !allOk && (
         <div className="mt-4 flex items-center justify-between gap-2">
           <button onClick={onSetup} className="text-[11px] text-muted hover:text-fg">
@@ -419,6 +468,17 @@ function StartupCheck({
           </button>
         </div>
       )}
+    </div>
+  );
+}
+
+function Total({ label, value }: { label: string; value?: number }) {
+  return (
+    <div className="flex flex-col-reverse px-2 py-2">
+      <dt className="text-xs text-muted">{label}</dt>
+      <dd className="font-mono tabular-nums text-lg text-accent">
+        {value == null ? "–" : value.toLocaleString()}
+      </dd>
     </div>
   );
 }

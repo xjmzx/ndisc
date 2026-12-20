@@ -32,7 +32,8 @@ startup
 A checklist that fills in as each check finishes. **If every check passes, the
 app opens on its own, with no click.** It stops only when a check fails, then
 shows what failed with **Fix** (opens the relevant setup step or dialog) and
-**Continue anyway**.
+**Continue anyway**. A **Skip** button appears once the database is open (added
+2026-12-20), along with the collection totals: artists, releases and tracks.
 
 | # | Check | Pass | Fail or warn |
 |---|---|---|---|

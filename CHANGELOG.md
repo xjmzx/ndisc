@@ -23,6 +23,16 @@ wave; an app-only change bumps ndisc alone. See
 
 ## Unreleased
 
+### Changed — a startup check you can read
+
+- **The startup check moves a little slower**: about 4.5 seconds on a clean
+  pass, up from about 3.
+- **Collection totals on the startup screen**: artists, releases and tracks,
+  the same counts as the header bar.
+- **Skip** opens the app straight away. It appears as soon as the database has
+  opened. The remaining checks finish in the background; after an upgrade, the
+  relay and Blossom tests run again next launch unless they all passed.
+
 ## 0.19.0 — 2026-12-10
 
 ### Added — sources on the wire (stage 2)
