@@ -23,6 +23,8 @@ wave; an app-only change bumps ndisc alone. See
 
 ## Unreleased
 
+## 0.20.0 — 2026-12-30
+
 ### Added — collections for the other apps
 
 - **`catalogue.json` carries the collections**: their names in ndisc's order, and
