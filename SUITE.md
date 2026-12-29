@@ -79,7 +79,7 @@ as a convenience, never the record.
 | App | Role | Stack | Nostr role |
 |-----|------|-------|-----------|
 | **ndisc** | Discography catalogue + **publisher (the hub)** | Tauri 2 · React · SQLite | Publishes releases, labels, feed notes, reactions |
-| **nplay** | Music + video player | Tauri 2 · React · SQLite · rodio | Reads the feed channel (Current view) |
+| **nplay** | Music + video player | Tauri 2 · React · SQLite · rodio | None: reads ndisc's catalogue from a local file |
 | **ntree** | FLAC quality scanner + sampler + library mirror | Tauri 2 · React | Publishes NIP-94 clips + reactions; reads feed |
 | **nsmpl** | Sample tool (two-track) + publisher | Tauri 2 · React | Publishes NIP-94 samples + reactions; reads feed |
 | **nview** | Mobile viewer (read + react) | Capacitor · React | Reads releases/labels/feed; reacts via NIP-46 |
