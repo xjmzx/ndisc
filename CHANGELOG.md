@@ -23,6 +23,14 @@ wave; an app-only change bumps ndisc alone. See
 
 ## Unreleased
 
+### Added — collections for the other apps
+
+- **`catalogue.json` carries the collections**: their names in ndisc's order, and
+  which ones each release is in. Retired collections are left out. nplay shows a
+  button for each. The file stays on this machine, and nothing about publishing
+  changes.
+- The file is also refreshed at launch, not only after an edit or a publish.
+
 ## 0.19.0 — 2026-12-10
 
 ### Added — sources on the wire (stage 2)

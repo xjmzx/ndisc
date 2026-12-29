@@ -1615,8 +1615,30 @@ fn set_last_seen_version(app: tauri::AppHandle, version: String) -> Result<(), S
 #[tauri::command]
 fn init_db(app: tauri::AppHandle) -> Result<String, String> {
     let path = db_path(&app)?;
-    let _ = open(&app)?;
+    let conn = open(&app)?;
+    // Refresh the shared catalogue at launch, so a new version's fields reach
+    // the other apps without waiting for the next edit or publish. Best-effort.
+    // Never from a debug build: the folder is shared with the installed app.
+    if !cfg!(debug_assertions) {
+        let _ = refresh_catalogue_at_launch(&app, &conn);
+    }
     Ok(path.to_string_lossy().into_owned())
+}
+
+/// Does nothing for an empty catalogue, so opening a new database doesn't wipe
+/// what the other apps know.
+fn refresh_catalogue_at_launch(app: &tauri::AppHandle, conn: &Connection) -> Result<(), String> {
+    let n: i64 = conn
+        .query_row("SELECT COUNT(*) FROM releases", [], |r| r.get(0))
+        .map_err(|e| e.to_string())?;
+    if n == 0 {
+        return Ok(());
+    }
+    let dir = suite_shared_dir()?;
+    std::fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
+    let library_root = get_library_root(app.clone()).ok().flatten();
+    write_catalogue_manifest(conn, &dir, library_root, &discovery_roots(app))?;
+    Ok(())
 }
 
 #[tauri::command]
@@ -5818,6 +5840,18 @@ pub struct CatalogueRelease {
     /// when false, so older readers see the same file.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub locked: bool,
+    /// The collections holding it, as ids into the manifest's `collections`
+    /// and in that order. Omitted when unfiled.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub collections: Vec<i64>,
+}
+
+/// A collection as other suite apps see it.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CatalogueCollection {
+    pub id: i64,
+    pub name: String,
 }
 
 #[derive(Serialize)]
@@ -5829,6 +5863,9 @@ pub struct CatalogueManifest {
     /// Every library root by name (roots.json name, or `music`) → path. The
     /// primary is also `libraryRoot`, kept for older readers.
     pub roots: BTreeMap<String, String>,
+    /// ndisc's collections in their own order, retired ones left out. Always
+    /// present, so a reader can tell "no collections" from an older ndisc.
+    pub collections: Vec<CatalogueCollection>,
     pub releases: Vec<CatalogueRelease>,
 }
 
@@ -5928,6 +5965,21 @@ fn write_catalogue_manifest(
         .into_iter()
         .map(|l| l.release_id)
         .collect();
+    let collections = collections_list(conn, false)?;
+    let mut filed: HashMap<i64, Vec<i64>> = HashMap::new();
+    {
+        let mut stmt = conn
+            .prepare("SELECT release_id FROM release_collections WHERE collection_id = ?1")
+            .map_err(|e| e.to_string())?;
+        for c in &collections {
+            let ids = stmt
+                .query_map(params![c.id], |r| r.get::<_, i64>(0))
+                .map_err(|e| e.to_string())?;
+            for id in ids {
+                filed.entry(id.map_err(|e| e.to_string())?).or_default().push(c.id);
+            }
+        }
+    }
     let rows = stmt
         .query_map([], |r| {
             let id: i64 = r.get(0)?;
@@ -5939,6 +5991,7 @@ fn write_catalogue_manifest(
                 label: r.get(4)?,
                 catalog: r.get(5)?,
                 locked: locked.contains(&id),
+                collections: filed.get(&id).cloned().unwrap_or_default(),
             })
         })
         .map_err(|e| e.to_string())?;
@@ -5948,7 +6001,8 @@ fn write_catalogue_manifest(
     }
     let manifest = CatalogueManifest {
         // 2: releases carry `locked`. A reader must not take a missing flag in
-        // a version-1 file to mean "not locked".
+        // a version-1 file to mean "not locked". `collections` came later and
+        // is additive: its presence is the test for it.
         version: 2,
         generated_at: std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -5958,6 +6012,10 @@ fn write_catalogue_manifest(
         roots: roots
             .iter()
             .map(|r| (r.name.clone(), r.path.clone()))
+            .collect(),
+        collections: collections
+            .into_iter()
+            .map(|c| CatalogueCollection { id: c.id, name: c.name })
             .collect(),
         releases,
     };
@@ -18999,6 +19057,47 @@ mod library_roots_tests {
         assert_eq!(by_title("Mix")["locked"], serde_json::json!(true));
         assert!(by_title("Album").get("locked").is_none(), "false is omitted");
         assert_eq!(v["roots"]["music_mixes"], "/data/music_mixes");
+    }
+
+    #[test]
+    fn catalogue_carries_collections_in_order_and_leaves_out_retired_ones() {
+        let mut c = Connection::open_in_memory().unwrap();
+        c.execute_batch(SCHEMA).unwrap();
+        for t in ["Both", "One", "Unfiled"] {
+            c.execute(
+                "INSERT INTO releases (artist, title, file_path) VALUES ('A', ?1, '/data/music/A/' || ?1)",
+                params![t],
+            )
+            .unwrap();
+        }
+        let label = collection_create(&c, "Móatún 7", None).unwrap().id;
+        let shop = collection_create(&c, "Bandcamp", None).unwrap().id;
+        let old = collection_create(&c, "Old", None).unwrap().id;
+        c.execute("UPDATE collections SET position = 1 WHERE id = ?1", params![label]).unwrap();
+        c.execute("UPDATE collections SET position = 0 WHERE id = ?1", params![shop]).unwrap();
+        c.execute("UPDATE collections SET retired = 1 WHERE id = ?1", params![old]).unwrap();
+        collection_add(&mut c, label, &[1, 2]).unwrap();
+        collection_add(&mut c, shop, &[1]).unwrap();
+        c.execute("INSERT INTO release_collections (release_id, collection_id) VALUES (3, ?1)", params![old])
+            .unwrap();
+
+        let dir = std::env::temp_dir().join(format!("ndisc-cat-coll-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        write_catalogue_manifest(&c, &dir, Some("/data/music".into()), &[]).unwrap();
+        let v: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.join("catalogue.json")).unwrap()).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(
+            v["collections"],
+            serde_json::json!([{"id": shop, "name": "Bandcamp"}, {"id": label, "name": "Móatún 7"}])
+        );
+        let of = |t: &str| {
+            v["releases"].as_array().unwrap().iter().find(|r| r["title"] == t).unwrap()
+                .get("collections").cloned()
+        };
+        assert_eq!(of("Both"), Some(serde_json::json!([shop, label])));
+        assert_eq!(of("One"), Some(serde_json::json!([label])));
+        assert_eq!(of("Unfiled"), None, "a retired collection doesn't count");
     }
 
     #[test]

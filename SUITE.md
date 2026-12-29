@@ -180,6 +180,13 @@ read from `catalogue.json` (version 2 carries `locked`). nplay (unreleased
 after 0.4.0) scans every source root into one library, each album tagged with
 its source, with a source filter in the header; BPM is keyed by root name.
 
+**Collections in `catalogue.json` (ndisc 0.20.0, 2026-12-30).** A top-level
+`collections` list (`id`, `name`, in ndisc's order, retired ones left out), and
+on each release the ids of those holding it, omitted when unfiled. Additive, so
+the version stays 2: a file without the list is from an older ndisc. nplay
+0.11.0 shows a button for each. ndisc also refreshes the file
+at launch. Collections stay local: they are not on the wire.
+
 **`cover-marks.json` (ndisc, unreleased after 0.16.2).** ndisc writes the mark
 it draws on each cover — medium, source colour (null = grey), partial copy,
 hover text, genre slugs — keyed by release folder. Version 2 adds `sources`,
@@ -399,7 +406,7 @@ The shared data spine. `ndisc` publishes it; the others read and/or react.
 |------|------|-----------|--------------|-----------|
 | **31237** | `release.v2` | A release (parameterized-replaceable; `d`-tag identity; genre / `tracks` / `discs` / `video` / `acquired` tags) | ndisc | nview, glmps, feed refs |
 | **31238** | `labels.v1` | Record-label registry / metadata (image, optional `parent` for sublabels) | ndisc | nview, glmps |
-| **31239** | `feed.v1` | Feed-note channel (frozen contract; optional release `a`-ref) | owner (ndisc) | nplay (Current), nview, ntree, nsmpl |
+| **31239** | `feed.v1` | Feed-note channel (frozen contract; optional release `a`-ref) | owner (ndisc) | nview, ntree, nsmpl |
 | **30000** | NIP-51 list | Contributor registry (`d=glmps:contributors`) | ndisc | all |
 | **4550** | NIP-72 | Per-note sign-off / approval | ndisc | — |
 | **7** | NIP-25 | Reactions / ratings (shared `lib/rating.ts`, uniform aggregation) | ndisc, ntree, nsmpl, nview | all |
