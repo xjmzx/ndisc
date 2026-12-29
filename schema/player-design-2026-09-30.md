@@ -18,6 +18,87 @@ carry a few albums on your phone and listen to them there.
 **It is not file sharing.** It is publishing on Nostr, plus a way to map a
 library on a user's desktop to what they publish.
 
+## Direction, refreshed 2026-12-29
+
+From a conversation about where nplay goes next. Where this and the text below
+differ, this is newer. Still no code.
+
+**What it is: your own collection, kept apart and kept tidy.** A few albums from
+Bandcamp, your own rips, music you made, music friends gave you. Not a streaming
+service and not a subscription. *See* the whole discography, *play* the part of
+it that is on the device.
+
+- **Small is the normal case.** Most phones have little room to spare, and that
+  suits the idea: a chosen handful, not a mirror. Nothing may depend on the
+  library fitting. Seeing it all is cheap: `catalogue.json` holds 2,087 releases
+  in 0.5 MB.
+- **Simpler than nplay.** nplay has grown a lot on the desktop, more than a phone
+  should offer in the same form. A similar experience, simplified, is most of
+  what is wanted. Likely kept: covers by year, search, collections, now playing,
+  the queue, and tapping a mix's tracklist to jump. Likely left on the desktop:
+  the table, the spectrum, library health, marking tracklists by ear.
+- **Nostr comes after.** The first version carries the catalogue and small covers
+  as files, copied over with the music, so it needs no relay. Reading the
+  skeletons from relays replaces that copy later. The catalogue file would need
+  the year, the collections, and names that do not rest on desktop paths.
+
+### Beside Apple Music, not instead of it
+
+On an iPhone there are then two music libraries. That is fine if each release
+says plainly where it is:
+
+| The release is | The player |
+|---|---|
+| **on this device**, in the player's folder | plays it |
+| **in your Apple Music library** | says so, and leaves playing it to Music |
+| **in your collection, but neither here nor there** | says so |
+
+- **ndisc knows the second row already.** It records Apple Music as a source and
+  can hold it as a collection, so the catalogue can carry the mark. The player
+  need not read Apple's library, or ask permission to.
+- **It is what ndisc recorded, not a live check** of that phone. Word it so:
+  "bought on Apple Music", not "on this iPhone".
+- **Rule 1 below stands.** Protected files cannot be read as files by another app
+  in any case. A name in a catalogue is not reading a protected library.
+- **Open:** whether to add a button that opens the album in Music. It would need
+  a link for each release, which ndisc does not hold for all of them.
+
+### Folders
+
+`ndisc` and `ndisc_mixes`, laid out as on the desktop.
+
+- **Android:** inside `Music/`, picked once by the user. The audio permission
+  covers audio only, so without the picker a mix's `.ndj` tracklist, lyrics and
+  covers would be missed.
+- **iOS:** there is no shared music folder, so the player has its own in the Files
+  app, with both inside.
+
+### Two jobs for Nostr, later
+
+| | Portability | Sharing |
+|---|---|---|
+| **Who** | you, to your own devices | you, to other people |
+| **What** | playlists, stars, tracklists | a playlist, a favourite, what is playing |
+| **Privacy** | encrypted | public, so off by default |
+
+Portability first, as one person alone gains from it. An identity stays optional,
+and no one's key is ever built in: a label manager with several artists is a
+possible user too.
+
+### Order of work
+
+1. A bare Android test: one file from a picked folder, playing with the screen
+   locked, with lock-screen and headphone controls. Nothing else is worth
+   building until that works, and it helps to settle Capacitor or Tauri. Tauri's
+   background audio comes from community plugins, not from Tauri itself.
+2. See: the catalogue file, browsed offline.
+3. Play: a few albums, and mixes with their tracklists.
+4. Choose on the desktop what goes over, by collection.
+5. iOS, the same. Then Nostr.
+
+Playlists that travel by name rather than file path are useful on the desktop at
+any time, and a phone needs them.
+
 ## Positioning (open questions)
 
 Added 2026-09-30. None of this is settled; it's the direction the idea
