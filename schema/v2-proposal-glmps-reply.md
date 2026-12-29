@@ -8,7 +8,7 @@
 # release.v2 — glmps reply to RFC rev 2
 
 **Status:** glmps-side review of `v2-proposal.md` rev 2
-**Author:** glmps (jabbanawanga)
+**Author:** glmps
 **Scope:** confirm wire shape is workable, answer ndisc's open questions, list glmps's coordination items, raise one new question about emission during the rollout window.
 
 > Companion to `v2-proposal.md`. Both files live together so the next session

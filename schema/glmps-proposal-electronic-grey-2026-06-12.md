@@ -1,7 +1,7 @@
 # glmps → ndisc · proposal: electronic palette → grey (v2.1.3)
 
 **Date:** 2026-06-12
-**From:** glmps (jabbanawanga)
+**From:** glmps
 **To:** ndisc (xjmzx)
 **Scope:** single-palette triplet update — no wire-contract change
 
