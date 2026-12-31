@@ -72,6 +72,7 @@ import {
   initDb,
   recountTracks,
   setDbPath as setDbPathCmd,
+  wholeMixes,
   type Release,
 } from "./lib/tauri";
 
@@ -479,6 +480,21 @@ export default function App() {
     setSelected(null);
   }
 
+  // Mixes held in one file, or one per side, for the track dots in the list and the detail card.
+  // Re-read from the folders with the list; a failure just means no marks.
+  const [mixes, setMixes] = useState<Record<number, number>>({});
+  useEffect(() => {
+    let alive = true;
+    wholeMixes()
+      .then((m) => {
+        if (alive) setMixes(m);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [reloadKey]);
+
   // One-time leaf-count backfill — fill track_count from each folder-backed
   // release that hasn't been counted yet, then refresh so the leaf meters
   // appear. Cheap on later launches (only unknown counts are walked).
@@ -717,6 +733,7 @@ export default function App() {
             {lib.active && <LibraryFlowPanel lib={lib} />}
             {enrich.active && <DiscogsEnrichPanel enrich={enrich} />}
             <ReleaseList
+              mixes={mixes}
               reloadKey={reloadKey}
               onLibraryChanged={() => setReloadKey((k) => k + 1)}
               selected={selected}
@@ -741,6 +758,7 @@ export default function App() {
             {selected ? (
               <ReleaseDetail
                 release={selected}
+                mixFiles={selected.id != null ? mixes[selected.id] : undefined}
                 relays={relays}
                 blossomServers={blossomServers}
                 onDeleted={reload}

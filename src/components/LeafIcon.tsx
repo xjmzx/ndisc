@@ -54,6 +54,8 @@ export function LeafDots({
   unit = "track",
   maxCols = 5,
   maxRows,
+  mixFiles,
+  videos,
   className,
 }: {
   /** Present count (solid green dots). */
@@ -70,19 +72,27 @@ export function LeafDots({
    *  "8-ball" (white circle, black number). Opt-in — the shared tree/smpl
    *  copies pass no maxRows and keep the uncapped grid. */
   maxRows?: number;
+  /** Set for a mix: all `total` tracks are in this many files, none missing. */
+  mixFiles?: number;
+  /** Video files here. They fill expected slots the audio leaves empty, as
+   *  Discogs lists the videos of an enhanced CD or a CD + DVD as tracks. */
+  videos?: number | null;
   className?: string;
 }) {
-  const present = Math.min(Math.max(n ?? 0, 0), max);
+  const audio = Math.max((mixFiles ? total : n) ?? 0, 0);
+  const asTracks = Math.min(Math.max(videos ?? 0, 0), Math.max((total ?? 0) - audio, 0));
+  const present = Math.min(audio + asTracks, max);
   const expected = total != null ? Math.min(Math.max(total, 0), max) : present;
   const shown = Math.max(present, expected);
   if (shown <= 0) return null;
   const missing = Math.max(expected - present, 0);
   const cols = dotCols(shown, maxCols);
-  const title =
-    total != null
+  const title = mixFiles
+    ? `${mixFiles} file${mixFiles === 1 ? "" : "s"} · ${total}-${unit} mix`
+    : total != null
       ? `${present} of ${total} ${unit}${total === 1 ? "" : "s"}${
           missing > 0 ? ` · ${missing} missing` : " · complete"
-        }`
+        }${asTracks > 0 ? ` · ${audio} audio + ${asTracks} video` : ""}`
       : `${present}${present >= max ? "+" : ""} ${unit}${present === 1 ? "" : "s"}`;
 
   // Past the row cap, a full dot grid would tower over the row — collapse it to

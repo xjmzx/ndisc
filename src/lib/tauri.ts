@@ -212,6 +212,13 @@ export function lyricsCounts(): Promise<Record<number, number>> {
   return invoke("lyrics_counts");
 }
 
+/** Release id → number of files, for mixes whose whole tracklist is in one file,
+ *  or one per side or part. Read from disk on each call, like lyrics; never
+ *  stored and never published. */
+export function wholeMixes(): Promise<Record<number, number>> {
+  return invoke("whole_mixes");
+}
+
 export async function listReleases(
   query?: string,
   medium?: "physical" | "digital",

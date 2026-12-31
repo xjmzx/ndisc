@@ -23,6 +23,47 @@ wave; an app-only change bumps ndisc alone. See
 
 ## Unreleased
 
+## 0.22.0 — 2027-01-01
+
+### Added
+- **A video counts as a track when the audio falls short of the expected total.**
+  Discogs lists the videos of an enhanced CD or a CD + DVD among the tracks, so
+  15 audio files and a video are now 16 of 16, in the track dots and the
+  Incomplete count. The tooltip says how many are video. On a release whose audio
+  is already complete, a video changes nothing.
+
+### Fixed
+- Parts written with a dot and a letter on Discogs (8.a, 8.b, 8.c) count as one
+  track, like 8a and 8.1.
+
+## 0.21.1 — 2027-01-01
+
+### Fixed
+- **Dotted parts on Discogs count as one track too**: 13.1 and 13.2, like 13a and
+  13b. Sets that number their tracks by disc (1.1, 1.2, 2.1) still count every
+  row. Press enrich on a release to correct a count it already has.
+
+## 0.21.0 — 2027-01-01
+
+### Added
+- **A mix in one or a few files no longer looks short of tracks.** Its track dots
+  are all filled ("2 files · 31-track mix") and it leaves the Incomplete count.
+  - When every file has an `.ndj` tracklist of the same name, the tracklists
+    decide: together they must list at least three quarters of the expected
+    tracks, so one side of a tape does not pass for both.
+  - With no tracklists, the category must be "mix", every file 30 minutes or
+    longer, and there must be a file for each disc (AVI and MKV need a tracklist,
+    as their length can't be read).
+
+  Read from the folders each time, like lyrics; the file counts and what is
+  published do not change.
+
+### Fixed
+- **Lettered parts on Discogs count as one track.** A CD track that holds several
+  pieces is listed there as 13a, 13b and 13c, and each was counted, so a 23-track
+  mix CD expected 30. Press enrich on a release to correct a count it already has;
+  a published release then needs republishing. Record sides (1A, 1B) still count.
+
 ## 0.20.1 — 2027-01-01
 
 ### Fixed

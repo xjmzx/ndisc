@@ -143,6 +143,8 @@ const ACTION_ICON_BUTTON_CLS =
 
 interface Props {
   release: Release;
+  // For a mix that is all here: how many files it is in (one, or one per side).
+  mixFiles?: number;
   relays: string[];
   // Ordered Blossom servers (first = primary). Empty hides the cover upload.
   blossomServers: string[];
@@ -177,6 +179,7 @@ type LatestOp =
 
 export function ReleaseDetail({
   release,
+  mixFiles,
   relays,
   blossomServers,
   onDeleted,
@@ -923,6 +926,8 @@ export function ReleaseDetail({
                         : release.trackTotal) ?? 0
                     }
                     total={release.trackTotal}
+                    mixFiles={mixFiles}
+                    videos={release.filePath ? release.videoCount : undefined}
                     maxCols={17}
                   />
                 </dd>

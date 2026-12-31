@@ -914,6 +914,7 @@ fn rename_legacy_musicbrainz_column(conn: &Connection) -> Result<(), String> {
 
 mod blossom;
 mod apple_import;
+mod mixes;
 mod source_links;
 
 #[cfg(test)]
@@ -4069,6 +4070,17 @@ async fn lyrics_counts(app: tauri::AppHandle) -> Result<HashMap<i64, i64>, Strin
     .map_err(|e| e.to_string())?
 }
 
+/// Release id → number of files, for mixes that are all here in one file, or
+/// one per side or part — see `mixes`.
+#[tauri::command]
+async fn whole_mixes(app: tauri::AppHandle) -> Result<HashMap<i64, usize>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        mixes::whole_mixes(&open(&app)?).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 /// The `video` tag is emitted only when the count is > 0; this is the form a
 /// change is compared against to decide publish-staleness (NULL/0 both mean
 /// "no tag"). Returns the emitted value, or None when nothing would be emitted.
@@ -5775,7 +5787,8 @@ pub struct LibrarySummary {
     pub releases: i64,
     /// Sum of present track counts (local audio files across the library).
     pub tracks: i64,
-    /// Releases missing tracks locally (present < expected TRACKTOTAL).
+    /// Releases missing tracks locally (present < expected TRACKTOTAL), less
+    /// the mixes that are whole in one or a few files.
     pub incomplete: i64,
     /// Releases with at least one recognised video file.
     pub videos: i64,
@@ -6201,7 +6214,34 @@ fn decrement_orphaned(app: tauri::AppHandle) -> Result<i64, String> {
 }
 
 #[tauri::command]
-fn get_library_summary(
+async fn get_library_summary(
+    app: tauri::AppHandle,
+    collection_id: Option<i64>,
+) -> Result<LibrarySummary, String> {
+    tauri::async_runtime::spawn_blocking(move || library_summary_blocking(app, collection_id))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// Ids of the releases with fewer files here than tracks expected, less the
+/// mixes that are all here (see `mixes`). Videos count as well as audio: Discogs
+/// lists the videos of an enhanced CD or a CD + DVD among the tracks.
+fn incomplete_ids(conn: &Connection, collection_id: Option<i64>) -> rusqlite::Result<Vec<i64>> {
+    let mixes = mixes::whole_mixes(conn)?;
+    let mut stmt = conn.prepare(&scoped_sql(
+        "SELECT id FROM releases \
+         WHERE track_count IS NOT NULL AND track_total IS NOT NULL \
+           AND track_count + COALESCE(video_count, 0) < track_total",
+        collection_id,
+    ))?;
+    let ids = stmt
+        .query_map(params![collection_id], |r| r.get::<_, i64>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(ids.into_iter().filter(|id| !mixes.contains_key(id)).collect())
+}
+
+// Off the main thread: finding the whole mixes reads some folders.
+fn library_summary_blocking(
     app: tauri::AppHandle,
     collection_id: Option<i64>,
 ) -> Result<LibrarySummary, String> {
@@ -6214,11 +6254,9 @@ fn get_library_summary(
     };
     let releases = scalar("SELECT COUNT(*) FROM releases")?;
     let tracks = scalar("SELECT COALESCE(SUM(track_count), 0) FROM releases")?;
-    let incomplete = scalar(
-        "SELECT COUNT(*) FROM releases \
-         WHERE track_count IS NOT NULL AND track_total IS NOT NULL \
-           AND track_count < track_total",
-    )?;
+    let incomplete = incomplete_ids(&conn, collection_id)
+        .map_err(|e| e.to_string())?
+        .len() as i64;
     let videos = scalar(
         "SELECT COUNT(*) FROM releases WHERE video_count IS NOT NULL AND video_count > 0",
     )?;
@@ -16480,30 +16518,68 @@ struct DiscogsFormat {
 // sub-parts, e.g. a medley); only "track" rows — and the sub_tracks under an
 // index — are playable. Older entries omit type_ entirely, so a typed-less row
 // with a position counts as a track.
+//
+// Parts of a numbered track (13a, 13b, or 13.a, or 13.1: several pieces inside one
+// CD track) count once, as the one track they are. Two look-alikes do count row
+// by row: a tracklist where every row is lettered, as those are sides (a box of
+// 7"s numbered 1a, 1b, 2a, 2b), and one where half the rows or more have dots,
+// as those are disc and track (1.1, 1.2, 2.1).
 fn count_discogs_tracks(items: &[DiscogsTrack]) -> i64 {
+    let mut rows = Vec::new();
+    track_positions(items, &mut rows);
+    let letters = !rows.iter().all(|p| lettered_part_of(p).is_some());
+    let dots = rows.iter().filter(|p| dotted_part_of(p).is_some()).count() * 2 < rows.len();
     let mut n = 0i64;
+    let mut prev = "";
+    for p in rows {
+        // Only against the row before, so discs that both start at 1 stay apart.
+        let part_of = lettered_part_of(p)
+            .filter(|_| letters)
+            .or_else(|| dotted_part_of(p).filter(|_| dots));
+        if part_of.is_none_or(|track| track != prev) {
+            n += 1;
+        }
+        prev = part_of.unwrap_or(p);
+    }
+    n
+}
+
+/// The positions of the playable rows, in order ("" where a row has none).
+fn track_positions<'a>(items: &'a [DiscogsTrack], out: &mut Vec<&'a str>) {
     for t in items {
+        let position = t.position.as_deref().unwrap_or("").trim();
         match t.kind.as_deref() {
-            Some("track") => n += 1,
+            Some("track") => out.push(position),
             Some("index") => {
-                let sub = count_discogs_tracks(&t.sub_tracks);
-                n += if sub > 0 { sub } else { 1 };
+                let before = out.len();
+                track_positions(&t.sub_tracks, out);
+                if out.len() == before {
+                    out.push(position);
+                }
             }
             Some("heading") => {}
             // Unknown / absent type: treat a positioned row as a track.
             _ => {
-                if t
-                    .position
-                    .as_deref()
-                    .map(|p| !p.trim().is_empty())
-                    .unwrap_or(false)
-                {
-                    n += 1;
+                if !position.is_empty() {
+                    out.push(position);
                 }
             }
         }
     }
-    n
+}
+
+/// "13" for "13a" or "13.a". Lower case only: "1A" and "1B" are the sides of a record.
+fn lettered_part_of(position: &str) -> Option<&str> {
+    let track = position.strip_suffix(|c: char| c.is_ascii_lowercase())?;
+    let track = track.strip_suffix('.').unwrap_or(track);
+    track.ends_with(|c: char| c.is_ascii_digit()).then_some(track)
+}
+
+/// "13" for "13.1". Not for "1.01": a padded number is a track on a disc.
+fn dotted_part_of(position: &str) -> Option<&str> {
+    let (track, part) = position.rsplit_once('.')?;
+    let is_part = !part.is_empty() && !part.starts_with('0') && part.bytes().all(|b| b.is_ascii_digit());
+    (is_part && track.ends_with(|c: char| c.is_ascii_digit())).then_some(track)
 }
 
 // Discogs format names that do NOT denote a physical disc/platter, so their
@@ -17195,6 +17271,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             lyrics_counts,
+            whole_mixes,
             list_collections,
             create_collection,
             update_collection,
@@ -18395,6 +18472,77 @@ mod discogs_enrich {
         );
         // 2 sub-tracks + 1 plain = 3.
         assert_eq!(counts_from(&rel).0, Some(3));
+    }
+
+    fn tracks_at(positions: &[&str]) -> Option<i64> {
+        let rows: Vec<String> = positions
+            .iter()
+            .map(|p| format!(r#"{{"position":"{p}","type_":"track","title":"t"}}"#))
+            .collect();
+        counts_from(&parse(&format!(r#"{{"formats":[{{"qty":"1"}}],"tracklist":[{}]}}"#, rows.join(",")))).0
+    }
+
+    #[test]
+    fn lettered_parts_are_one_track() {
+        // Blech II: Blechsdöttir (Discogs 3623) — 30 rows on a 23-track CD.
+        let blech = [
+            "1a", "1b", "2a", "2b", "3", "4", "5", "6", "7", "8a", "8b", "9", "10", "11", "12",
+            "13a", "13b", "13c", "14a", "14b", "15", "16a", "16b", "17", "18", "19", "20", "21",
+            "22", "23",
+        ];
+        assert_eq!(blech.len(), 30);
+        assert_eq!(tracks_at(&blech), Some(23));
+        // A row for the track itself, then its parts.
+        assert_eq!(tracks_at(&["1", "2", "2a", "2b", "3"]), Some(3));
+        // Two discs, each with a split track 1.
+        assert_eq!(tracks_at(&["1-1a", "1-1b", "1-2", "2-1a", "2-1b"]), Some(3));
+        assert_eq!(tracks_at(&["1", "2a", "2b", "1", "2a", "2b"]), Some(4));
+    }
+
+    #[test]
+    fn dotted_parts_are_one_track() {
+        // The Future Sound of London, Dead Cities — 14 rows on a 13-track CD.
+        let dead_cities = [
+            "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13.1", "13.2",
+        ];
+        assert_eq!(tracks_at(&dead_cities), Some(13));
+        // Hallucinogen, Twisted — a dot and a letter.
+        let twisted = ["1", "2", "3", "4", "5", "6", "7", "8.a", "8.b", "8.c"];
+        assert_eq!(tracks_at(&twisted), Some(8));
+        assert_eq!(tracks_at(&["1", "2", "3", "3.1", "3.2", "4", "5"]), Some(5));
+        assert_eq!(tracks_at(&["1a", "1b", "2", "3", "4", "5.1", "5.2"]), Some(5));
+    }
+
+    #[test]
+    fn dotted_disc_and_track_numbers_all_count() {
+        assert_eq!(tracks_at(&["1.1", "1.2", "1.3", "2.1", "2.2"]), Some(5));
+        // The same with a few rows of another kind, such as a DVD.
+        assert_eq!(tracks_at(&["1.1", "1.2", "2.1", "2.2", "DVD1", "DVD2"]), Some(6));
+        // Padded numbers are never parts, however few there are.
+        assert_eq!(tracks_at(&["1", "2", "3", "4", "5", "2.01", "2.02"]), Some(7));
+    }
+
+    #[test]
+    fn lettered_parts_under_an_index_are_one_track() {
+        let rel = parse(
+            r#"{"formats":[{"qty":"1"}],"tracklist":[
+                {"position":"1","type_":"track","title":"One"},
+                {"position":"","type_":"index","title":"Two","sub_tracks":[
+                  {"position":"2a","type_":"track","title":"a"},
+                  {"position":"2b","type_":"track","title":"b"}
+                ]}
+            ]}"#,
+        );
+        assert_eq!(counts_from(&rel).0, Some(2));
+    }
+
+    #[test]
+    fn sides_are_not_lettered_parts() {
+        assert_eq!(tracks_at(&["A1", "A2", "B1", "B2"]), Some(4));
+        assert_eq!(tracks_at(&["A", "B"]), Some(2));
+        assert_eq!(tracks_at(&["1A", "1B", "2A", "2B"]), Some(4));
+        assert_eq!(tracks_at(&["1a", "1b", "2a", "2b"]), Some(4));
+        assert_eq!(tracks_at(&["", "", ""]), Some(3));
     }
 
     #[test]

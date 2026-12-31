@@ -175,6 +175,8 @@ export interface FilterContext {
 }
 
 interface Props {
+  // Release id → number of files, for the mixes that are all here.
+  mixes: Record<number, number>;
   reloadKey: number;
   /** The catalogue changed underneath the app (a rescan added or re-read
    *  releases): the header's counts and "last scanned" must refetch. */
@@ -216,6 +218,7 @@ function indexBucket(artist: string | null | undefined): string {
 }
 
 export function ReleaseList({
+  mixes,
   reloadKey,
   onLibraryChanged,
   onSelect,
@@ -3250,6 +3253,8 @@ export function ReleaseList({
                         (r.filePath ? r.trackCount : r.trackTotal) ?? 0
                       }
                       total={r.trackTotal}
+                      mixFiles={r.id != null ? mixes[r.id] : undefined}
+                      videos={r.filePath ? r.videoCount : undefined}
                       maxCols={8}
                       maxRows={4}
                     />
