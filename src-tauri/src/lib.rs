@@ -4764,7 +4764,9 @@ fn refresh_release_inner(
     // A Discogs-linked release forces fill-empty even in per-release Refresh:
     // Discogs owns the label (it's enrich-filled), so a local tag must never
     // overwrite/clear it — same "Discogs = canonical" rule as track/disc_total.
-    let overwrite_label = trust_files && release.discogs_id.is_none();
+    // With no audio there is no tag to trust, so a typed label is kept.
+    let overwrite_label =
+        trust_files && release.discogs_id.is_none() && !audio_files.is_empty();
     let new_label = if overwrite_label {
         info.label.clone()
     } else {
@@ -6278,18 +6280,18 @@ fn inspect_release_path(
             notes.push(format!("outside the library roots ({})", names.join(", ")));
         }
     }
-    let audio = std::fs::read_dir(&p)
+    let media = std::fs::read_dir(&p)
         .map(|rd| {
             rd.filter_map(|e| e.ok())
                 .filter(|e| {
                     let q = e.path();
-                    q.is_file() && is_audio(&q)
+                    q.is_file() && (is_audio(&q) || is_video(&q))
                 })
                 .count()
         })
         .unwrap_or(0);
-    if audio == 0 {
-        notes.push("no audio files directly in this folder".into());
+    if media == 0 {
+        notes.push("no audio or video files directly in this folder".into());
     }
     let conn = open(&app)?;
     let claimed: Option<(i64, String, String)> = conn
@@ -14602,6 +14604,82 @@ struct ImportProgress {
     current_dir: String,
 }
 
+/// The media found for one release folder. `video` is filled only when there is
+/// no audio: a release with audio gets its video count from its folder later.
+#[derive(Debug, Default, PartialEq)]
+struct FoundMedia {
+    audio: Vec<PathBuf>,
+    video: Vec<PathBuf>,
+}
+
+/// The folder name iTunes gives files with no album tag.
+fn is_placeholder_album(dir: &Path) -> bool {
+    dir.file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.trim().eq_ignore_ascii_case("unknown album"))
+}
+
+/// Every release folder under `root`: each folder that directly holds audio,
+/// with multi-disc siblings (…/Album/CD1, …/Album/CD2) collapsed onto their
+/// parent, plus each folder that holds only video (a VHS rip, a mix video).
+///
+/// A video-only folder is NOT a release when it is:
+/// - `root` itself (loose files);
+/// - named "Unknown Album", where iTunes files single music videos;
+/// - inside another release (…/Album/Videos). An artist folder, one directly
+///   under `root` or a library root, doesn't count as that release: a loose
+///   file there must not hide the artist's video releases.
+fn discover_releases(root: &Path, library_roots: &[PathBuf]) -> BTreeMap<PathBuf, FoundMedia> {
+    let mut found: BTreeMap<PathBuf, FoundMedia> = BTreeMap::new();
+    for entry in WalkDir::new(root)
+        .follow_links(false)
+        .into_iter()
+        .filter_entry(not_label_art_dir)
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_type().is_file())
+    {
+        let path = entry.into_path();
+        let (audio, video) = (is_audio(&path), is_video(&path));
+        if !audio && !video {
+            continue;
+        }
+        let Some(parent) = path.parent().map(Path::to_path_buf) else {
+            continue;
+        };
+        let media = found.entry(parent).or_default();
+        if audio {
+            media.audio.push(path);
+        } else {
+            media.video.push(path);
+        }
+    }
+
+    // A flat release maps to itself via release_dir.
+    let mut releases: BTreeMap<PathBuf, FoundMedia> = BTreeMap::new();
+    for (dir, media) in found {
+        let r = releases.entry(release_dir(&dir)).or_default();
+        r.audio.extend(media.audio);
+        r.video.extend(media.video);
+    }
+
+    let is_root = |p: &Path| p == root || library_roots.iter().any(|r| r == p);
+    let dirs: HashSet<PathBuf> = releases.keys().cloned().collect();
+    releases.retain(|dir, media| {
+        if !media.audio.is_empty() {
+            media.video.clear();
+            return true;
+        }
+        media.video.sort();
+        let inside_release = dir
+            .ancestors()
+            .skip(1)
+            .take_while(|a| !is_root(a))
+            .any(|a| dirs.contains(a) && !a.parent().is_some_and(&is_root));
+        !is_root(dir) && !is_placeholder_album(dir) && !inside_release
+    });
+    releases
+}
+
 #[tauri::command]
 async fn scan_directory(root: String) -> Result<ScanReport, String> {
     tauri::async_runtime::spawn_blocking(move || scan_directory_blocking(root))
@@ -14615,28 +14693,17 @@ fn scan_directory_blocking(root: String) -> Result<ScanReport, String> {
     if !root.is_dir() {
         return Err(format!("not a directory: {}", root.display()));
     }
+    // The same discovery the import runs, so the preview counts what it would add.
+    let found = discover_releases(&root, &[]);
     let mut report = ScanReport {
-        total_dirs: 0,
+        total_dirs: found.len(),
         total_files: 0,
         total_bytes: 0,
     };
-    let mut seen: HashSet<PathBuf> = HashSet::new();
-    for entry in WalkDir::new(&root)
-        .follow_links(false)
-        .into_iter()
-        .filter_entry(not_label_art_dir)
-        .filter_map(|e| e.ok())
-    {
-        if entry.file_type().is_file() && is_audio(entry.path()) {
-            report.total_files += 1;
-            if let Ok(md) = entry.metadata() {
-                report.total_bytes += md.len();
-            }
-            if let Some(parent) = entry.path().parent() {
-                if seen.insert(parent.to_path_buf()) {
-                    report.total_dirs += 1;
-                }
-            }
+    for f in found.values().flat_map(|m| m.audio.iter().chain(&m.video)) {
+        report.total_files += 1;
+        if let Ok(md) = std::fs::metadata(f) {
+            report.total_bytes += md.len();
         }
     }
     Ok(report)
@@ -14821,35 +14888,11 @@ fn import_directory_blocking(app: tauri::AppHandle, root: String) -> Result<Impo
         return Err(format!("not a directory: {}", root.display()));
     }
 
-    // Group every audio file by its parent directory. Each parent that
-    // directly contains audio files becomes one digital release.
-    let mut by_dir: BTreeMap<PathBuf, Vec<PathBuf>> = BTreeMap::new();
-    for entry in WalkDir::new(&root)
-        .follow_links(false)
-        .into_iter()
-        .filter_entry(not_label_art_dir)
-        .filter_map(|e| e.ok())
-    {
-        if entry.file_type().is_file() && is_audio(entry.path()) {
-            if let Some(parent) = entry.path().parent() {
-                by_dir
-                    .entry(parent.to_path_buf())
-                    .or_default()
-                    .push(entry.into_path());
-            }
-        }
-    }
-
-    // Collapse multi-disc sibling folders (…/Album/CD1, …/Album/CD2) into one
-    // release keyed on the parent, unioning their audio. A flat release maps to
-    // itself via release_dir, so single-folder imports are unchanged.
-    let by_dir: BTreeMap<PathBuf, Vec<PathBuf>> = {
-        let mut collapsed: BTreeMap<PathBuf, Vec<PathBuf>> = BTreeMap::new();
-        for (dir, files) in by_dir {
-            collapsed.entry(release_dir(&dir)).or_default().extend(files);
-        }
-        collapsed
-    };
+    let library_roots: Vec<PathBuf> = discovery_roots(&app)
+        .iter()
+        .map(|r| PathBuf::from(r.path.trim()))
+        .collect();
+    let by_dir = discover_releases(&root, &library_roots);
 
     let total = by_dir.len();
     let mut summary = ImportSummary {
@@ -14874,7 +14917,7 @@ fn import_directory_blocking(app: tauri::AppHandle, root: String) -> Result<Impo
     let mut conn = open(&app)?;
     let tx = conn.transaction().map_err(|e| e.to_string())?;
 
-    for (i, (dir, files)) in by_dir.into_iter().enumerate() {
+    for (i, (dir, FoundMedia { audio: files, video })) in by_dir.into_iter().enumerate() {
         let dir_str = dir.to_string_lossy().into_owned();
 
         let _ = app.emit(
@@ -14914,7 +14957,21 @@ fn import_directory_blocking(app: tauri::AppHandle, root: String) -> Result<Impo
             continue;
         }
 
-        let info = read_dir_tags(&files);
+        let mut info = read_dir_tags(&files);
+        // Video-only: the container is the format. Tags aren't read from video,
+        // so artist and title come from the folder names.
+        if files.is_empty() {
+            info.codec = video
+                .first()
+                .and_then(|f| f.extension())
+                .and_then(|e| e.to_str())
+                .map(str::to_uppercase);
+        }
+        // No audio, no track total (see `resolve_track_total`).
+        let track_total = (!files.is_empty())
+            .then(|| info.track_total.unwrap_or(files.len() as i64).min(99));
+        // NULL when there is audio: `recount_tracks` counts the folder.
+        let video_count = files.is_empty().then(|| (video.len() as i64).min(99));
 
         let dir_name = dir
             .file_name()
@@ -14954,8 +15011,8 @@ fn import_directory_blocking(app: tauri::AppHandle, root: String) -> Result<Impo
             "INSERT INTO releases
              (artist, title, year, medium, format, label, notes, source,
               file_path, cover_art_path, release_type, track_count, track_total,
-              disc_total)
-             VALUES (?1, ?2, ?3, 'digital', ?4, ?5, ?6, ?7, ?8, ?9, 'music', ?10, ?11, ?12)",
+              disc_total, video_count)
+             VALUES (?1, ?2, ?3, 'digital', ?4, ?5, ?6, ?7, ?8, ?9, 'music', ?10, ?11, ?12, ?13)",
             params![
                 artist,
                 title,
@@ -14971,8 +15028,9 @@ fn import_directory_blocking(app: tauri::AppHandle, root: String) -> Result<Impo
                 cover,
                 (files.len() as i64).min(99),
                 // expected = TRACKTOTAL tag, else the present file count.
-                info.track_total.unwrap_or(files.len() as i64).min(99),
+                track_total,
                 disc_total,
+                video_count,
             ],
         ) {
             Ok(_) => {
@@ -19547,6 +19605,73 @@ mod refresh_guard {
     }
 
     // ---- video-only releases ---------------------------------------------
+
+    fn discover_in(name: &str, files: &[&str], library: bool) -> Vec<(String, usize, usize)> {
+        let base = std::env::temp_dir().join(format!("ndisc-discover-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        for f in files {
+            let p = base.join(f);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, b"x").unwrap();
+        }
+        let roots = if library { vec![base.clone()] } else { vec![] };
+        let out = discover_releases(&base, &roots)
+            .into_iter()
+            .map(|(d, m)| {
+                let rel = d.strip_prefix(&base).unwrap().to_string_lossy().into_owned();
+                (rel, m.audio.len(), m.video.len())
+            })
+            .collect();
+        let _ = std::fs::remove_dir_all(&base);
+        out
+    }
+
+    #[test]
+    fn a_video_only_folder_is_discovered() {
+        assert_eq!(
+            discover_in(
+                "plain",
+                &["VA/X-MIX-01/a.avi", "VA/X-MIX-03/c.MKV", "VA/X-MIX-03/c.ndj", "B/Album/1.flac", "B/Album/v.mp4"],
+                true,
+            ),
+            [
+                ("B/Album".to_string(), 1, 0),
+                ("VA/X-MIX-01".to_string(), 0, 1),
+                ("VA/X-MIX-03".to_string(), 0, 1),
+            ]
+        );
+    }
+
+    #[test]
+    fn loose_and_placeholder_videos_are_not_releases() {
+        assert!(discover_in("skip", &["loose.mp4", "Plaid/Unknown Album/Itsu.m4v"], true).is_empty());
+        // Audio in an "Unknown Album" folder still imports, as it always has.
+        assert_eq!(
+            discover_in("skip-audio", &["Plaid/Unknown Album/1.mp3"], true),
+            [("Plaid/Unknown Album".to_string(), 1, 0)]
+        );
+    }
+
+    #[test]
+    fn a_video_folder_inside_a_release_is_not_its_own() {
+        assert_eq!(
+            discover_in("nested", &["A/Album/1.flac", "A/Album/Videos/v.mp4"], true),
+            [("A/Album".to_string(), 1, 0)]
+        );
+        // …but a loose file in the artist folder hides nothing.
+        assert_eq!(
+            discover_in("artist", &["A/loose.mp3", "A/Film/v.mp4"], true),
+            [("A".to_string(), 1, 0), ("A/Film".to_string(), 0, 1)]
+        );
+    }
+
+    #[test]
+    fn discs_collapse_with_or_without_audio() {
+        assert_eq!(
+            discover_in("discs", &["A/Set/CD1/1.flac", "A/Set/CD2/v.mp4", "A/Film/Disc 1/v.mp4", "A/Film/Disc 2/v.mp4"], false),
+            [("A/Film".to_string(), 0, 2), ("A/Set".to_string(), 1, 0)]
+        );
+    }
 
     #[test]
     fn a_video_only_release_is_still_refreshed() {

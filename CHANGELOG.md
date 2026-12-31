@@ -23,6 +23,18 @@ wave; an app-only change bumps ndisc alone. See
 
 ## Unreleased
 
+## 0.20.1 — 2027-01-01
+
+### Fixed
+- **A scan now finds releases that are only video.** A mix video or a VHS rip in
+  its own folder is added like any other release, named from its folders, with
+  the file type as its format. Before, only folders with audio were found.
+  Left out: videos loose in the library folder, videos inside another release's
+  folder, and "Unknown Album" folders, where iTunes keeps single music videos.
+- **Refresh keeps the label on a video-only release.** It used to clear it,
+  because there are no audio tags to read one from.
+- Linking a folder that has only video no longer warns about missing audio.
+
 ## 0.20.0 — 2026-12-30
 
 ### Added — collections for the other apps
