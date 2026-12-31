@@ -23,6 +23,11 @@ wave; an app-only change bumps ndisc alone. See
 
 ## Unreleased
 
+### Fixed
+- `catalogue.json`, `published.json` and `cover-marks.json` are replaced whole.
+  They were rewritten in place, so another app reading at that moment could get
+  half a file, and ntree could miss a publishing lock.
+
 ## 0.23.0 — 2027-01-01
 
 ### Added

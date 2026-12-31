@@ -5893,6 +5893,20 @@ fn suite_shared_dir() -> Result<PathBuf, String> {
     }
 }
 
+/// Write a shared file so that another app reading it sees the old one or the
+/// new one, never half of each: beside it first, then moved over it.
+fn write_whole(path: &std::path::Path, text: &str) -> Result<(), String> {
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(format!(".{}.tmp", std::process::id()));
+    let tmp = PathBuf::from(tmp);
+    std::fs::write(&tmp, text)
+        .and_then(|_| std::fs::rename(&tmp, path))
+        .map_err(|e| {
+            let _ = std::fs::remove_file(&tmp);
+            format!("write {}: {e}", path.display())
+        })
+}
+
 // The WHOLE catalogue (not just published), with the local metadata other suite
 // apps need to enrich their own view of the same files — currently label +
 // catalog, joined by `dir`. Deliberately a SIBLING of published.json rather than
@@ -6015,7 +6029,7 @@ fn write_cover_marks(mut marks: Vec<CoverMark>) -> Result<bool, String> {
         releases: marks,
     };
     let json = serde_json::to_string_pretty(&file).map_err(|e| e.to_string())?;
-    std::fs::write(&path, json).map_err(|e| format!("write {}: {e}", path.display()))?;
+    write_whole(&path, &json)?;
     Ok(true)
 }
 
@@ -6097,7 +6111,7 @@ fn write_catalogue_manifest(
     };
     let path = dir.join("catalogue.json");
     let json = serde_json::to_string_pretty(&manifest).map_err(|e| e.to_string())?;
-    std::fs::write(&path, json).map_err(|e| format!("write {}: {e}", path.display()))?;
+    write_whole(&path, &json)?;
     Ok(manifest.releases.len())
 }
 
@@ -6232,7 +6246,7 @@ fn write_published_manifest(app: &tauri::AppHandle) -> Result<ManifestSummary, S
     std::fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
     let path = dir.join("published.json");
     let json = serde_json::to_string_pretty(&manifest).map_err(|e| e.to_string())?;
-    std::fs::write(&path, json).map_err(|e| format!("write {}: {e}", path.display()))?;
+    write_whole(&path, &json)?;
 
     // Refresh the sibling catalogue export in the same action, so the two suite
     // manifests never drift apart. Consumers: nplay (label filter).
@@ -19297,6 +19311,21 @@ mod library_roots_tests {
         assert_eq!(cat, "mix");
         // And the publish lock sees them.
         assert_eq!(publish_locks(&c, None).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_shared_file_is_replaced_whole_and_leaves_nothing_behind() {
+        let dir = std::env::temp_dir().join(format!("ndisc-whole-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("catalogue.json");
+        write_whole(&path, "a much longer first version").unwrap();
+        write_whole(&path, "second").unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let files = std::fs::read_dir(&dir).unwrap().count();
+        let missing = write_whole(&dir.join("no/such/catalogue.json"), "x");
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!((text.as_str(), files), ("second", 1));
+        assert!(missing.is_err());
     }
 
     #[test]
