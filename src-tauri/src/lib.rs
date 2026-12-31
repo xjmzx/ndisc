@@ -177,7 +177,8 @@ CREATE TABLE IF NOT EXISTS label_store (
 -- collection is ever created. `retired` hides a collection before it can be
 -- deleted. `locked` blocks publishing of every member (§ 5a); it is ON by
 -- default and enforced in Rust at publish_release / publish_ids, and it never
--- retracts anything already published.
+-- retracts anything already published. `color` is a `#rrggbb` the user chose,
+-- or null; local only, handed to nplay's buttons in catalogue.json.
 CREATE TABLE IF NOT EXISTS collections (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     name       TEXT    NOT NULL,
@@ -185,7 +186,8 @@ CREATE TABLE IF NOT EXISTS collections (
     retired    INTEGER NOT NULL DEFAULT 0,
     locked     INTEGER NOT NULL DEFAULT 1,
     position   INTEGER NOT NULL DEFAULT 0,
-    created_at INTEGER NOT NULL DEFAULT (strftime('%s','now'))
+    created_at INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+    color      TEXT
 );
 CREATE TABLE IF NOT EXISTS release_collections (
     release_id    INTEGER NOT NULL REFERENCES releases(id) ON DELETE CASCADE,
@@ -801,6 +803,8 @@ fn open(app: &tauri::AppHandle) -> Result<Connection, String> {
     ensure_column(&conn, "labels", "art_file", "TEXT")?;
     // A label's parent label, by name (sublabels, docs/sublabels-design-2026-11-26.md).
     ensure_column(&conn, "labels", "parent", "TEXT")?;
+    // A collection's colour.
+    ensure_column(&conn, "collections", "color", "TEXT")?;
     // Legacy single-slot `genre` column — pre-v2 schema. Kept as a tombstone
     // because SQLite can't DROP COLUMN cleanly, and so the v1→v2 backfill
     // below can find data to copy. New code MUST NOT read or write it.
@@ -3258,6 +3262,8 @@ pub struct Collection {
     pub locked: bool,
     pub position: i64,
     pub created_at: i64,
+    /// `#rrggbb`, or none.
+    pub color: Option<String>,
     /// Members, counted live.
     pub count: i64,
 }
@@ -3274,7 +3280,7 @@ pub struct PublishLock {
 fn collections_list(conn: &Connection, include_retired: bool) -> Result<Vec<Collection>, String> {
     let mut stmt = conn
         .prepare(
-            "SELECT c.id, c.name, c.note, c.retired, c.locked, c.position, c.created_at,
+            "SELECT c.id, c.name, c.note, c.retired, c.locked, c.position, c.created_at, c.color,
                     (SELECT COUNT(*) FROM release_collections rc
                       WHERE rc.collection_id = c.id) AS n
              FROM collections c
@@ -3292,7 +3298,8 @@ fn collections_list(conn: &Connection, include_retired: bool) -> Result<Vec<Coll
                 locked: r.get::<_, i64>(4)? != 0,
                 position: r.get(5)?,
                 created_at: r.get(6)?,
-                count: r.get(7)?,
+                color: r.get(7)?,
+                count: r.get(8)?,
             })
         })
         .map_err(|e| e.to_string())?;
@@ -3352,6 +3359,20 @@ pub struct CollectionPatch {
     pub locked: Option<bool>,
     pub retired: Option<bool>,
     pub position: Option<i64>,
+    /// `#rrggbb`; `Some("")` clears it.
+    pub color: Option<String>,
+}
+
+/// A colour as stored: `#rrggbb` in lower case, or none for an empty string.
+fn collection_color_ok(color: &str) -> Result<Option<String>, String> {
+    let c = color.trim().to_ascii_lowercase();
+    if c.is_empty() {
+        return Ok(None);
+    }
+    match c.strip_prefix('#') {
+        Some(hex) if hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit()) => Ok(Some(c)),
+        _ => Err(format!("\"{color}\" is not a colour like #1da0c3")),
+    }
 }
 
 fn collection_update(conn: &Connection, id: i64, patch: &CollectionPatch) -> Result<Collection, String> {
@@ -3367,8 +3388,13 @@ fn collection_update(conn: &Connection, id: i64, patch: &CollectionPatch) -> Res
         Some(n) => Some(n.trim().to_string()).filter(|n| !n.is_empty()),
         None => current.note,
     };
+    let color = match &patch.color {
+        Some(c) => collection_color_ok(c)?,
+        None => current.color,
+    };
     conn.execute(
-        "UPDATE collections SET name = ?2, note = ?3, locked = ?4, retired = ?5, position = ?6
+        "UPDATE collections SET name = ?2, note = ?3, locked = ?4, retired = ?5, position = ?6,
+                color = ?7
          WHERE id = ?1",
         params![
             id,
@@ -3377,6 +3403,7 @@ fn collection_update(conn: &Connection, id: i64, patch: &CollectionPatch) -> Res
             patch.locked.unwrap_or(current.locked),
             patch.retired.unwrap_or(current.retired),
             patch.position.unwrap_or(current.position),
+            color,
         ],
     )
     .map_err(|e| e.to_string())?;
@@ -3563,6 +3590,37 @@ mod collections_tests {
             .prepare("SELECT release_id FROM release_collections WHERE collection_id = ?1 ORDER BY 1")
             .unwrap();
         s.query_map([id], |r| r.get(0)).unwrap().map(Result::unwrap).collect()
+    }
+
+    #[test]
+    fn a_colour_is_checked_kept_and_cleared() {
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch(SCHEMA).unwrap();
+        let id = collection_create(&c, "Mixes", None).unwrap().id;
+        assert_eq!(collection_get(&c, id).unwrap().color, None);
+        let set = |v: &str| {
+            let p = CollectionPatch { color: Some(v.into()), ..Default::default() };
+            collection_update(&c, id, &p).map(|x| x.color)
+        };
+        assert_eq!(set(" #A1B2C3 ").unwrap().as_deref(), Some("#a1b2c3"));
+        for bad in ["red", "#fff", "#12345g", "a1b2c3", "#a1b2c3d4"] {
+            assert!(set(bad).is_err(), "{bad}");
+        }
+        // Any other edit leaves the colour alone.
+        let rename = CollectionPatch { name: Some("Sets".into()), ..Default::default() };
+        assert_eq!(collection_update(&c, id, &rename).unwrap().color.as_deref(), Some("#a1b2c3"));
+        assert_eq!(set("").unwrap(), None);
+    }
+
+    #[test]
+    fn collections_from_before_colours_open_without_one() {
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch(SCHEMA).unwrap();
+        c.execute_batch("ALTER TABLE collections DROP COLUMN color").unwrap();
+        c.execute("INSERT INTO collections (name) VALUES ('Mixes')", []).unwrap();
+        ensure_column(&c, "collections", "color", "TEXT").unwrap();
+        let all = collections_list(&c, false).unwrap();
+        assert_eq!((all.len(), all[0].color.clone()), (1, None));
     }
 
     #[test]
@@ -5867,6 +5925,9 @@ pub struct CatalogueRelease {
 pub struct CatalogueCollection {
     pub id: i64,
     pub name: String,
+    /// `#rrggbb`. Omitted when the collection has none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -6030,7 +6091,7 @@ fn write_catalogue_manifest(
             .collect(),
         collections: collections
             .into_iter()
-            .map(|c| CatalogueCollection { id: c.id, name: c.name })
+            .map(|c| CatalogueCollection { id: c.id, name: c.name, color: c.color })
             .collect(),
         releases,
     };
@@ -19284,6 +19345,8 @@ mod library_roots_tests {
         c.execute("UPDATE collections SET retired = 1 WHERE id = ?1", params![old]).unwrap();
         collection_add(&mut c, label, &[1, 2]).unwrap();
         collection_add(&mut c, shop, &[1]).unwrap();
+        let blue = CollectionPatch { color: Some("#1DA0C3".into()), ..Default::default() };
+        collection_update(&c, shop, &blue).unwrap();
         c.execute("INSERT INTO release_collections (release_id, collection_id) VALUES (3, ?1)", params![old])
             .unwrap();
 
@@ -19295,7 +19358,7 @@ mod library_roots_tests {
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(
             v["collections"],
-            serde_json::json!([{"id": shop, "name": "Bandcamp"}, {"id": label, "name": "Móatún 7"}])
+            serde_json::json!([{"id": shop, "name": "Bandcamp", "color": "#1da0c3"}, {"id": label, "name": "Móatún 7"}])
         );
         let of = |t: &str| {
             v["releases"].as_array().unwrap().iter().find(|r| r["title"] == t).unwrap()

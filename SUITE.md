@@ -158,6 +158,26 @@ not a local edit.
 at all; its `nchat.json` — public keys, petnames, relays, never a secret —
 lives in its own app config dir.
 
+**One writer per shared file (rule, 2027-01-01).** The other apps only read it,
+or make new files of their own. Two writers would need rules for who wins; one
+needs none.
+
+| File | Written by | Read by |
+|---|---|---|
+| `catalogue.json` (labels, collections, colours, locks) | ndisc | nplay, ntree |
+| `published.json` | ndisc | ntree, nsmpl |
+| `cover-marks.json` | ndisc | nplay |
+| `bpm.json` | nsmpl | nplay |
+| `roots.json` | by hand | ndisc, nplay, ntree, nsmpl |
+
+- **ndisc is the source of truth for collections**, their colours included. An
+  app that lets the user pick a different colour keeps it as its own setting,
+  never sends it back, and says that it replaces ndisc's. No app does this yet.
+- **An app that publishes anything made from the library checks `locked` first**
+  and refuses, as ntree does. nwave needs this before it can publish.
+- **Collections as a shared visual language (wanted, not built).** ntree, nsmpl
+  and nwave may show ndisc's collections and colours, read-only.
+
 **Where the library lives is recorded two different ways, and only one of them
 can be re-pointed.** `nplay` keeps an explicit **`musicRoot`** in its own app
 config — one editable value. `ndisc` keeps a `libraryRoot` in its own config
@@ -184,7 +204,9 @@ its source, with a source filter in the header; BPM is keyed by root name.
 `collections` list (`id`, `name`, in ndisc's order, retired ones left out), and
 on each release the ids of those holding it, omitted when unfiled. Additive, so
 the version stays 2: a file without the list is from an older ndisc. nplay
-0.11.0 shows a button for each. ndisc also refreshes the file
+0.11.0 shows a button for each. From ndisc 0.23.0 a collection may carry a
+`color` (`#rrggbb`, omitted when it has none), which nplay 0.13.0 draws its
+button in. ndisc also refreshes the file
 at launch. Collections stay local: they are not on the wire.
 
 **`cover-marks.json` (ndisc, unreleased after 0.16.2).** ndisc writes the mark

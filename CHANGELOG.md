@@ -23,6 +23,19 @@ wave; an app-only change bumps ndisc alone. See
 
 ## Unreleased
 
+## 0.23.0 — 2027-01-01
+
+### Added
+- **A colour for each collection.** Every row in the collections menu has a
+  swatch. Click it to OK the colour ndisc offers, shuffle for another, or set an
+  exact one with the picker or as hex. The first offer is the source's own colour
+  when the collection is named after one (Bandcamp, Apple Music); otherwise it is
+  random, kept apart from your other collections' colours. A new collection is
+  offered one as soon as it is made. Nothing is saved until you OK it, and
+  **None** takes it away again.
+- `catalogue.json` carries a collection's `color` (`#rrggbb`) when it has one, and
+  nplay 0.13.0 draws its button in it. Colours are local and never published.
+
 ## 0.22.0 — 2027-01-01
 
 ### Added

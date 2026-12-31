@@ -1,10 +1,10 @@
 // The scope selector — one app-scoped affordance in the top bar's identity
 // group, beside the version chip (SUITE.md § Top-bar grammar). It says which
 // catalogue you are looking at, opens a collection, and manages collections:
-// create, rename, lock, retire, delete, and file the release list into one.
+// create, rename, colour, lock, retire, delete, and file the release list into one.
 // See docs/collections-design-2026-11-27.md.
 
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import {
   Archive,
   ArchiveRestore,
@@ -23,6 +23,7 @@ import {
 import { ask } from "@tauri-apps/plugin-dialog";
 import { cn } from "../lib/cn";
 import { useScope } from "../lib/collections";
+import { CollectionColor } from "./CollectionColor";
 import {
   addToCollection,
   createCollection,
@@ -53,6 +54,7 @@ export function CollectionScope({
   const [showRetired, setShowRetired] = useState(false);
   const [renaming, setRenaming] = useState<number | null>(null);
   const [renameText, setRenameText] = useState("");
+  const [coloring, setColoring] = useState<number | null>(null);
   const [newName, setNewName] = useState("");
   const [target, setTarget] = useState<number | "">("");
   const [busy, setBusy] = useState(false);
@@ -87,6 +89,7 @@ export function CollectionScope({
         .catch(() => setTotal(null));
     } else {
       setRenaming(null);
+      setColoring(null);
     }
   }, [open, refresh]);
 
@@ -144,6 +147,7 @@ export function CollectionScope({
       const c = await createCollection(name);
       setNewName("");
       setTarget(c.id);
+      setColoring(c.id);
       return `Created "${c.name}" — locked, so nothing in it publishes until you unlock it.`;
     });
   }
@@ -275,7 +279,8 @@ export function CollectionScope({
                   </button>
                 </form>
               ) : (
-                <div key={c.id} className={rowCls(current?.id === c.id)}>
+                <Fragment key={c.id}>
+                <div className={rowCls(current?.id === c.id)}>
                   <button
                     type="button"
                     onClick={() => {
@@ -291,6 +296,23 @@ export function CollectionScope({
                     />
                     <span className="flex-1 min-w-0 truncate">{c.name}</span>
                     <span className="font-mono tabular-nums text-muted">{c.count.toLocaleString()}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setColoring(coloring === c.id ? null : c.id)}
+                    aria-label={`Colour for ${c.name}`}
+                    aria-expanded={coloring === c.id}
+                    title={
+                      c.color
+                        ? `Colour ${c.color}, also on nplay's button. Click to change it.`
+                        : "No colour. Click to give it one, also shown on nplay's button."
+                    }
+                    className={iconBtn}
+                  >
+                    <span
+                      className={cn("block w-3 h-3 rounded-sm", !c.color && "border border-dashed border-muted/60")}
+                      style={c.color ? { backgroundColor: c.color } : undefined}
+                    />
                   </button>
                   <button
                     type="button"
@@ -328,6 +350,22 @@ export function CollectionScope({
                     </button>
                   </span>
                 </div>
+                {coloring === c.id && (
+                  <CollectionColor
+                    name={c.name}
+                    color={c.color}
+                    taken={live.flatMap((o) => (o.id !== c.id && o.color ? [o.color] : []))}
+                    busy={busy}
+                    onSave={(color) =>
+                      void act(async () => {
+                        await patch(c, { color });
+                        setColoring(null);
+                      })
+                    }
+                    onCancel={() => setColoring(null)}
+                  />
+                )}
+                </Fragment>
               ),
             )}
             {live.length === 0 && (

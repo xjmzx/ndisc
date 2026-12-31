@@ -1942,6 +1942,8 @@ export interface Collection {
   locked: boolean;
   position: number;
   createdAt: number;
+  /** `#rrggbb`, or null. Shown here and on nplay's buttons; never published. */
+  color: string | null;
   count: number;
 }
 
@@ -1952,6 +1954,8 @@ export interface CollectionPatch {
   locked?: boolean;
   retired?: boolean;
   position?: number;
+  /** `#rrggbb`; "" clears it. */
+  color?: string;
 }
 
 /** A release publishing would refuse, and the locked collections holding it. */
