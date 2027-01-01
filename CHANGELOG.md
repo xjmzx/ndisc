@@ -23,6 +23,14 @@ wave; an app-only change bumps ndisc alone. See
 
 ## Unreleased
 
+## 0.23.3 — 2027-01-01
+
+### Fixed
+- **Discogs tracks numbered 1.10 and up are all counted** when the listing pads
+  its numbers (1.01, 1.02 … 1.12). Since 0.22.0 they were taken for parts of one
+  track, so a 36-track DVD expected 30. Press enrich on a release to correct a
+  count it already has.
+
 ## 0.23.2 — 2027-01-01
 
 ### Fixed

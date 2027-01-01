@@ -16669,12 +16669,14 @@ struct DiscogsFormat {
 // CD track) count once, as the one track they are. Two look-alikes do count row
 // by row: a tracklist where every row is lettered, as those are sides (a box of
 // 7"s numbered 1a, 1b, 2a, 2b), and one where half the rows or more have dots,
-// as those are disc and track (1.1, 1.2, 2.1).
+// or any is padded, as those are disc and track (1.1, 1.2, 2.1; 1.01 to 1.12).
 fn count_discogs_tracks(items: &[DiscogsTrack]) -> i64 {
     let mut rows = Vec::new();
     track_positions(items, &mut rows);
     let letters = !rows.iter().all(|p| lettered_part_of(p).is_some());
-    let dots = rows.iter().filter(|p| dotted_part_of(p).is_some()).count() * 2 < rows.len();
+    // One padded number settles it: in 1.01 to 1.12, the last three look like parts.
+    let dots = !rows.iter().any(|p| is_padded(p))
+        && rows.iter().filter(|p| dotted_part_of(p).is_some()).count() * 2 < rows.len();
     let mut n = 0i64;
     let mut prev = "";
     for p in rows {
@@ -16721,7 +16723,17 @@ fn lettered_part_of(position: &str) -> Option<&str> {
     track.ends_with(|c: char| c.is_ascii_digit()).then_some(track)
 }
 
-/// "13" for "13.1". Not for "1.01": a padded number is a track on a disc.
+/// "1.01": a track on a disc, never a part of a track.
+fn is_padded(position: &str) -> bool {
+    position.rsplit_once('.').is_some_and(|(disc, track)| {
+        disc.ends_with(|c: char| c.is_ascii_digit())
+            && track.len() > 1
+            && track.starts_with('0')
+            && track.bytes().all(|b| b.is_ascii_digit())
+    })
+}
+
+/// "13" for "13.1". Not for "1.01": see `is_padded`.
 fn dotted_part_of(position: &str) -> Option<&str> {
     let (track, part) = position.rsplit_once('.')?;
     let is_part = !part.is_empty() && !part.starts_with('0') && part.bytes().all(|b| b.is_ascii_digit());
@@ -18667,6 +18679,24 @@ mod discogs_enrich {
         assert_eq!(tracks_at(&["1.1", "1.2", "2.1", "2.2", "DVD1", "DVD2"]), Some(6));
         // Padded numbers are never parts, however few there are.
         assert_eq!(tracks_at(&["1", "2", "3", "4", "5", "2.01", "2.02"]), Some(7));
+    }
+
+    #[test]
+    fn padded_disc_and_track_numbers_count_past_nine() {
+        // X-Mix, The DVD Collection: three mixes to a DVD, 1.01 to 1.12 and on.
+        let dvd = |mixes: &[usize]| {
+            let rows: Vec<String> = mixes
+                .iter()
+                .enumerate()
+                .flat_map(|(m, &n)| (1..=n).map(move |t| format!("{}.{t:02}", m + 1)))
+                .collect();
+            tracks_at(&rows.iter().map(String::as_str).collect::<Vec<_>>())
+        };
+        assert_eq!(dvd(&[15, 15, 17]), Some(47)); // Part I
+        assert_eq!(dvd(&[12, 12, 12]), Some(36)); // Parts II and III
+        assert_eq!(dvd(&[10]), Some(10));
+        // Lettered parts still fold in such a listing.
+        assert_eq!(tracks_at(&["1.01", "1.02a", "1.02b", "1.10", "1.11"]), Some(4));
     }
 
     #[test]
