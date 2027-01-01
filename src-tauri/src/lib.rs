@@ -622,20 +622,23 @@ fn canonical_roots(app: &tauri::AppHandle) -> Vec<PathBuf> {
         .collect()
 }
 
-/// The open collection called `name` (case ignored), created if there is none.
-/// Created means locked (see `collection_create`).
+/// The open collection called `name`, case ignored.
+fn open_collection_named(conn: &Connection, name: &str) -> Result<Option<i64>, String> {
+    conn.query_row(
+        "SELECT id FROM collections
+          WHERE retired = 0 AND LOWER(TRIM(name)) = LOWER(TRIM(?1))
+          ORDER BY id LIMIT 1",
+        params![name],
+        |r| r.get(0),
+    )
+    .optional()
+    .map_err(|e| e.to_string())
+}
+
+/// The open collection called `name`, created if there is none. Created means
+/// locked (see `collection_create`).
 fn collection_for_filing(conn: &Connection, name: &str) -> Result<i64, String> {
-    let found: Option<i64> = conn
-        .query_row(
-            "SELECT id FROM collections
-              WHERE retired = 0 AND LOWER(TRIM(name)) = LOWER(TRIM(?1))
-              ORDER BY id LIMIT 1",
-            params![name],
-            |r| r.get(0),
-        )
-        .optional()
-        .map_err(|e| e.to_string())?;
-    match found {
+    match open_collection_named(conn, name)? {
         Some(id) => Ok(id),
         None => Ok(collection_create(
             conn,
@@ -14767,7 +14770,8 @@ pub struct ImportSummary {
     /// Held back by a `merged_paths` row (deleted-and-ignored or a resolved
     /// duplicate). Counted apart from `skipped` so a hidden folder is visible.
     pub ignored: usize,
-    /// New releases filed into a collection named by their library root.
+    /// Newly filed into a collection: the one of their library root, or the one
+    /// chosen for a Discogs import.
     pub filed: usize,
     pub errors: Vec<String>,
 }
@@ -15666,9 +15670,36 @@ fn extract_embedded_covers_blocking(app: tauri::AppHandle) -> Result<ExtractSumm
 #[serde(rename_all = "camelCase")]
 pub struct ScanDiscogsReport {
     pub total_rows: usize,
-    pub physical: usize,
-    pub digital: usize,
     pub with_condition: usize,
+    pub rows: Vec<DiscogsRow>,
+}
+
+/// One row of the export, and what the catalogue has for it.
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscogsRow {
+    pub artist: String,
+    pub title: String,
+    pub format: String,
+    pub medium: &'static str,
+    pub discogs_id: Option<i64>,
+    /// `have`: this exact Discogs release. `similar`: the same artist and title
+    /// under another edition, or not linked to Discogs. `new`: neither.
+    pub status: &'static str,
+    /// The releases for `have` (usually one), or the one most alike for `similar`.
+    pub matches: Vec<DiscogsMatch>,
+}
+
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscogsMatch {
+    pub id: i64,
+    pub artist: String,
+    pub title: String,
+    pub medium: String,
+    pub format: Option<String>,
+    pub discogs_id: Option<i64>,
+    pub published: bool,
 }
 
 fn medium_from_format(format: &str) -> &'static str {
@@ -15688,33 +15719,119 @@ fn nonempty(s: &str) -> Option<String> {
     }
 }
 
-#[tauri::command]
-fn scan_discogs_csv(path: String) -> Result<ScanDiscogsReport, String> {
-    let mut reader = csv::Reader::from_path(&path).map_err(|e| e.to_string())?;
-    let mut report = ScanDiscogsReport {
-        total_rows: 0,
-        physical: 0,
-        digital: 0,
-        with_condition: 0,
-    };
-    for result in reader.deserialize::<HashMap<String, String>>() {
-        let row = result.map_err(|e| e.to_string())?;
-        report.total_rows += 1;
-        let format = row.get("Format").map(String::as_str).unwrap_or("");
-        if medium_from_format(format) == "digital" {
-            report.digital += 1;
-        } else {
-            report.physical += 1;
-        }
-        if row
-            .get("Collection Media Condition")
-            .map(|s| !s.trim().is_empty())
-            .unwrap_or(false)
-        {
-            report.with_condition += 1;
+type CsvRow = HashMap<String, String>;
+
+fn cell<'a>(row: &'a CsvRow, name: &str) -> &'a str {
+    row.get(name).map(String::as_str).unwrap_or("").trim()
+}
+
+/// The rows of a Discogs collection export. Another CSV is refused here, rather
+/// than read as a collection of nothing.
+fn read_discogs_csv(path: &str) -> Result<Vec<CsvRow>, String> {
+    let mut reader = csv::Reader::from_path(path).map_err(|e| e.to_string())?;
+    let headers = reader.headers().map_err(|e| e.to_string())?;
+    for need in ["Artist", "Title", "release_id"] {
+        if !headers.iter().any(|h| h == need) {
+            return Err(format!("not a Discogs collection export: it has no \"{need}\" column"));
         }
     }
-    Ok(report)
+    reader.deserialize().collect::<Result<_, _>>().map_err(|e| e.to_string())
+}
+
+/// An album's key for comparing, from Discogs' way of writing an artist:
+/// "Freeform (2)" is the second artist of that name, a "*" marks a name
+/// variation, and "Various" is "Various Artists".
+fn discogs_match_key(artist: &str, title: &str) -> String {
+    let mut a = artist.trim().trim_end_matches('*').trim_end();
+    if let Some((name, n)) = a.strip_suffix(')').and_then(|x| x.rsplit_once(" (")) {
+        if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) {
+            a = name;
+        }
+    }
+    let a = if a.eq_ignore_ascii_case("various") { "Various Artists" } else { a };
+    apple_import::match_key(a, title)
+}
+
+/// What the catalogue has for each row. Shared by the preview and the import,
+/// so the one does what the other showed.
+fn plan_discogs(conn: &Connection, rows: &[CsvRow]) -> Result<Vec<DiscogsRow>, String> {
+    let mut stmt = conn
+        .prepare("SELECT id, artist, title, medium, format, discogs_id, publish_state FROM releases ORDER BY id")
+        .map_err(|e| e.to_string())?;
+    let all = stmt
+        .query_map([], |r| {
+            Ok(DiscogsMatch {
+                id: r.get(0)?,
+                artist: r.get(1)?,
+                title: r.get(2)?,
+                medium: r.get(3)?,
+                format: r.get(4)?,
+                discogs_id: r.get(5)?,
+                published: r.get::<_, Option<String>>(6)?.is_some(),
+            })
+        })
+        .map_err(|e| e.to_string())?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(|e| e.to_string())?;
+    let mut by_discogs: HashMap<i64, Vec<&DiscogsMatch>> = HashMap::new();
+    let mut by_name: HashMap<String, Vec<&DiscogsMatch>> = HashMap::new();
+    for m in &all {
+        if let Some(d) = m.discogs_id {
+            by_discogs.entry(d).or_default().push(m);
+        }
+        by_name.entry(discogs_match_key(&m.artist, &m.title)).or_default().push(m);
+    }
+    let id_of = |row: &CsvRow| cell(row, "release_id").parse::<i64>().ok();
+    // A release that is itself in the export is no stand-in for another edition.
+    let exact: HashSet<i64> = rows
+        .iter()
+        .filter_map(|r| by_discogs.get(&id_of(r)?))
+        .flatten()
+        .map(|m| m.id)
+        .collect();
+    Ok(rows
+        .iter()
+        .map(|row| {
+            let (artist, title, format) = (cell(row, "Artist"), cell(row, "Title"), cell(row, "Format"));
+            let medium = medium_from_format(format);
+            let discogs_id = id_of(row);
+            let have = discogs_id.and_then(|d| by_discogs.get(&d));
+            let (status, matches) = if let Some(ms) = have {
+                ("have", ms.iter().map(|m| (*m).clone()).collect())
+            } else {
+                // The same medium first, then one not yet linked to Discogs.
+                let best = by_name
+                    .get(&discogs_match_key(artist, title))
+                    .into_iter()
+                    .flatten()
+                    .filter(|m| !exact.contains(&m.id))
+                    .min_by_key(|m| (m.medium != medium, m.discogs_id.is_some(), m.id));
+                match best {
+                    Some(m) => ("similar", vec![(*m).clone()]),
+                    None => ("new", Vec::new()),
+                }
+            };
+            DiscogsRow {
+                artist: artist.into(),
+                title: title.into(),
+                format: format.into(),
+                medium,
+                discogs_id,
+                status,
+                matches,
+            }
+        })
+        .collect())
+}
+
+#[tauri::command]
+fn scan_discogs_csv(app: tauri::AppHandle, path: String) -> Result<ScanDiscogsReport, String> {
+    let rows = read_discogs_csv(&path)?;
+    Ok(ScanDiscogsReport {
+        total_rows: rows.len(),
+        with_condition: rows.iter().filter(|r| !cell(r, "Collection Media Condition").is_empty()).count(),
+        rows: plan_discogs(&open(&app)?, &rows)?,
+    })
 }
 
 /// The release notes for one row of a Discogs collection CSV: its sleeve
@@ -15748,21 +15865,47 @@ mod discogs_csv_notes_tests {
     }
 }
 
+/// How to run the import. The default takes in every release that isn't there by
+/// its Discogs ID, and files nothing: what Setup does.
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct DiscogsImport {
+    /// "physical" | "digital" to take only that medium; None takes both.
+    pub medium: Option<String>,
+    /// File every release of the export into this collection, those already in
+    /// the catalogue too. Made if there is none of that name.
+    pub collection: Option<String>,
+    /// Whether a collection made here is locked against publishing.
+    pub lock_new: Option<bool>,
+    /// For a `similar` row, by Discogs ID: "have" files the release that is
+    /// there, "skip" leaves the row out, anything else adds it.
+    pub similar: HashMap<i64, String>,
+}
+
 #[tauri::command]
 fn import_discogs_csv(
     app: tauri::AppHandle,
     path: String,
-    // "physical" | "digital" to import only that medium; None imports both.
-    medium_filter: Option<String>,
+    options: Option<DiscogsImport>,
 ) -> Result<ImportSummary, String> {
-    let mut reader = csv::Reader::from_path(&path).map_err(|e| e.to_string())?;
+    let rows = read_discogs_csv(&path)?;
+    let _ = app.emit("import:started", rows.len());
+    let mut conn = open(&app)?;
+    let summary = import_discogs_rows(&mut conn, &rows, &options.unwrap_or_default(), |p| {
+        let _ = app.emit("import:progress", p);
+    })?;
+    if summary.filed > 0 {
+        refresh_suite_manifests(&app);
+    }
+    Ok(summary)
+}
 
-    // Collect rows first so we know the total before emitting events.
-    let rows: Vec<HashMap<String, String>> = reader
-        .deserialize::<HashMap<String, String>>()
-        .collect::<Result<_, _>>()
-        .map_err(|e| e.to_string())?;
-
+fn import_discogs_rows(
+    conn: &mut Connection,
+    rows: &[CsvRow],
+    options: &DiscogsImport,
+    progress: impl Fn(ImportProgress),
+) -> Result<ImportSummary, String> {
     let total = rows.len();
     let mut summary = ImportSummary {
         scanned: total,
@@ -15772,76 +15915,43 @@ fn import_discogs_csv(
         filed: 0,
         errors: Vec::new(),
     };
-    let _ = app.emit("import:started", total);
-
-    let mut conn = open(&app)?;
     let tx = conn.transaction().map_err(|e| e.to_string())?;
+    let plan = plan_discogs(&tx, rows)?;
+    let mut to_file: Vec<i64> = Vec::new();
+    // A release owned twice has two rows with one ID.
+    let mut added: HashMap<i64, i64> = HashMap::new();
 
-    for (i, row) in rows.iter().enumerate() {
-        let artist = nonempty(row.get("Artist").map(String::as_str).unwrap_or(""));
-        let title = nonempty(row.get("Title").map(String::as_str).unwrap_or(""));
-        let format = row.get("Format").map(String::as_str).unwrap_or("");
-        let label = nonempty(row.get("Label").map(String::as_str).unwrap_or(""));
-        let catalog = nonempty(row.get("Catalog#").map(String::as_str).unwrap_or(""));
-        let year: Option<i32> = row
-            .get("Released")
-            .and_then(|s| s.trim().parse::<i32>().ok())
-            .filter(|&y| y > 0);
-        let discogs_id: Option<i64> = row
-            .get("release_id")
-            .and_then(|s| s.trim().parse::<i64>().ok());
-        let media_cond =
-            nonempty(row.get("Collection Media Condition").map(String::as_str).unwrap_or(""));
-        let country = nonempty(row.get("Country").map(String::as_str).unwrap_or(""));
-
+    for (i, (row, p)) in rows.iter().zip(&plan).enumerate() {
         // Discogs guarantees artist+title, but defend against bad rows.
-        let (Some(artist), Some(title)) = (artist, title) else {
+        if p.artist.is_empty() || p.title.is_empty() {
             summary.errors.push(format!("row {}: missing artist or title", i + 1));
             continue;
+        }
+        progress(ImportProgress {
+            current: i + 1,
+            total,
+            current_dir: format!("{} — {}", p.artist, p.title),
+        });
+        if options.medium.as_deref().is_some_and(|want| want != p.medium) {
+            summary.skipped += 1;
+            continue;
+        }
+        let choice = p.discogs_id.and_then(|d| options.similar.get(&d)).map(String::as_str);
+        let here: Vec<i64> = match (p.status, choice) {
+            ("similar", Some("skip")) => {
+                summary.skipped += 1;
+                continue;
+            }
+            ("have", _) | ("similar", Some("have")) => p.matches.iter().map(|m| m.id).collect(),
+            _ => p.discogs_id.and_then(|d| added.get(&d)).copied().into_iter().collect(),
         };
-
-        let notes = discogs_csv_notes(row);
-
-        let _ = app.emit(
-            "import:progress",
-            ImportProgress {
-                current: i + 1,
-                total,
-                current_dir: format!("{} — {}", artist, title),
-            },
-        );
-
-        // Idempotency: skip if this Discogs release is already in the DB.
-        if let Some(d_id) = discogs_id {
-            let exists: bool = tx
-                .query_row(
-                    "SELECT 1 FROM releases WHERE discogs_id = ?1 LIMIT 1",
-                    params![d_id],
-                    |_| Ok(true),
-                )
-                .unwrap_or(false);
-            if exists {
-                summary.skipped += 1;
-                continue;
-            }
+        if !here.is_empty() {
+            summary.skipped += 1;
+            to_file.extend(here);
+            continue;
         }
 
-        let medium = medium_from_format(format);
-
-        // Skip rows that don't match the requested medium, if one was given.
-        if let Some(ref want) = medium_filter {
-            if medium != want.as_str() {
-                summary.skipped += 1;
-                continue;
-            }
-        }
-
-        let format_opt = nonempty(format);
-        let category = category_from_discogs_format(format);
-
-        let source = discogs_id
-            .map(|id| format!("https://www.discogs.com/release/{}", id));
-
+        let year = cell(row, "Released").parse::<i32>().ok().filter(|&y| y > 0);
         match tx.execute(
             "INSERT INTO releases
              (artist, title, year, medium, format, label, catalog_number,
@@ -15850,26 +15960,55 @@ fn import_discogs_csv(
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12,
                      'music', ?13)",
             params![
-                artist,
-                title,
+                p.artist,
+                p.title,
                 year,
-                medium,
-                format_opt,
-                label,
-                catalog,
-                country,
-                media_cond,
-                notes,
-                source,
-                discogs_id,
-                category,
+                p.medium,
+                nonempty(&p.format),
+                nonempty(cell(row, "Label")),
+                nonempty(cell(row, "Catalog#")),
+                nonempty(cell(row, "Country")),
+                nonempty(cell(row, "Collection Media Condition")),
+                discogs_csv_notes(row),
+                p.discogs_id.map(|id| format!("https://www.discogs.com/release/{id}")),
+                p.discogs_id,
+                category_from_discogs_format(&p.format),
             ],
         ) {
-            Ok(_) => summary.imported += 1,
+            Ok(_) => {
+                let id = tx.last_insert_rowid();
+                summary.imported += 1;
+                to_file.push(id);
+                if let Some(d) = p.discogs_id {
+                    added.insert(d, id);
+                }
+            }
             Err(e) => summary.errors.push(format!("row {}: {}", i + 1, e)),
         }
     }
 
+    let name = options.collection.as_deref().map(str::trim).filter(|n| !n.is_empty());
+    if let Some(name) = name.filter(|_| !to_file.is_empty()) {
+        let open = open_collection_named(&tx, name)?;
+        let id = match open {
+            Some(id) => id,
+            None => {
+                let id = collection_create(&tx, name, None)?.id;
+                if options.lock_new == Some(false) {
+                    collection_update(&tx, id, &CollectionPatch { locked: Some(false), ..Default::default() })?;
+                }
+                id
+            }
+        };
+        for rid in to_file {
+            summary.filed += tx
+                .execute(
+                    "INSERT OR IGNORE INTO release_collections (release_id, collection_id) VALUES (?1, ?2)",
+                    params![rid, id],
+                )
+                .map_err(|e| e.to_string())?;
+        }
+    }
     tx.commit().map_err(|e| e.to_string())?;
     Ok(summary)
 }
@@ -20532,5 +20671,146 @@ mod folder_user_tests {
         for (id, title, path) in rows {
             println!("{id} {title}: {:?}", refuse_if_used(&c, Path::new(&path), Some(id)));
         }
+    }
+}
+
+#[cfg(test)]
+mod discogs_import_tests {
+    use super::*;
+
+    fn row(id: &str, artist: &str, title: &str, format: &str) -> CsvRow {
+        [("release_id", id), ("Artist", artist), ("Title", title), ("Format", format), ("Released", "1995")]
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    }
+
+    fn db() -> Connection {
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch(SCHEMA).unwrap();
+        ensure_column(&c, "releases", "publish_state", "TEXT").unwrap();
+        ensure_column(&c, "releases", "category", "TEXT").unwrap();
+        ensure_column(&c, "releases", "release_type", "TEXT").unwrap();
+        for (id, artist, title, medium, discogs) in [
+            (1, "Autechre", "Amber", "physical", Some(100)),
+            (2, "Freeform", "Elastic Speakers", "digital", None),
+            (3, "Various Artists", "Artificial Intelligence", "digital", Some(300)),
+        ] {
+            c.execute(
+                "INSERT INTO releases (id, artist, title, medium, discogs_id) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![id, artist, title, medium, discogs],
+            )
+            .unwrap();
+        }
+        c
+    }
+
+    fn rows() -> Vec<CsvRow> {
+        vec![
+            row("100", "Autechre", "Amber", "2xLP, Album"),
+            row("101", "Autechre", "Amber", "CD, Album"),
+            row("200", "Freeform (2)", "Elastic Speakers", "12\""),
+            row("301", "Various", "Artificial Intelligence", "LP, Comp"),
+            row("400", "Seefeel", "Succour", "2xLP"),
+            row("400", "Seefeel", "Succour", "2xLP"),
+        ]
+    }
+
+    fn filed(c: &Connection) -> Vec<i64> {
+        c.prepare("SELECT release_id FROM release_collections ORDER BY 1")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn a_row_is_here_alike_or_new() {
+        let plan = plan_discogs(&db(), &rows()).unwrap();
+        let got: Vec<_> = plan.iter().map(|p| (p.status, p.matches.first().map(|m| m.id))).collect();
+        assert_eq!(
+            got,
+            [
+                ("have", Some(1)),
+                // The CD beside the LP that is in the export too: both are owned.
+                ("new", None),
+                ("similar", Some(2)),
+                ("similar", Some(3)),
+                ("new", None),
+                ("new", None),
+            ]
+        );
+    }
+
+    #[test]
+    fn what_is_already_here_is_filed_and_a_second_run_changes_nothing() {
+        let mut c = db();
+        let o = DiscogsImport {
+            collection: Some(" Discogs ".into()),
+            lock_new: Some(false),
+            similar: [(200, "have".to_string()), (301, "skip".to_string())].into(),
+            ..Default::default()
+        };
+        let s = import_discogs_rows(&mut c, &rows(), &o, |_| {}).unwrap();
+        assert_eq!((s.imported, s.skipped, s.filed), (2, 4, 4), "{:?}", s.errors);
+        assert_eq!(filed(&c), [1, 2, 4, 5]);
+        let col = collections_list(&c, false).unwrap();
+        assert_eq!((col.len(), col[0].name.as_str(), col[0].locked), (1, "Discogs", false));
+        // The release that was there keeps what it has.
+        let d: Option<i64> = c.query_row("SELECT discogs_id FROM releases WHERE id = 2", [], |r| r.get(0)).unwrap();
+        assert_eq!(d, None);
+
+        let s = import_discogs_rows(&mut c, &rows(), &o, |_| {}).unwrap();
+        assert_eq!((s.imported, s.filed), (0, 0));
+    }
+
+    #[test]
+    fn a_new_collection_is_locked_unless_asked_and_an_existing_one_is_left_be() {
+        let mut c = db();
+        let o = |lock| DiscogsImport { collection: Some("discogs".into()), lock_new: lock, ..Default::default() };
+        import_discogs_rows(&mut c, &rows()[..1], &o(None), |_| {}).unwrap();
+        assert!(collections_list(&c, false).unwrap()[0].locked);
+        import_discogs_rows(&mut c, &rows()[..2], &o(Some(false)), |_| {}).unwrap();
+        assert!(collections_list(&c, false).unwrap()[0].locked);
+    }
+
+    #[test]
+    fn without_options_it_adds_what_has_no_discogs_match_and_files_nothing() {
+        let mut c = db();
+        let s = import_discogs_rows(&mut c, &rows(), &DiscogsImport::default(), |_| {}).unwrap();
+        assert_eq!((s.imported, s.skipped, s.filed), (4, 2, 0));
+        assert!(collections_list(&c, true).unwrap().is_empty());
+    }
+
+    /// Against a COPY of a catalogue, which it changes:
+    /// `NDISC_TEST_DB=… NDISC_CSV=… cargo test discogs_on_a_copy -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn discogs_on_a_copy() {
+        let mut c = Connection::open(std::env::var("NDISC_TEST_DB").unwrap()).unwrap();
+        let rows = read_discogs_csv(&std::env::var("NDISC_CSV").unwrap()).unwrap();
+        let plan = plan_discogs(&c, &rows).unwrap();
+        for s in ["have", "similar", "new"] {
+            println!("{s}: {}", plan.iter().filter(|p| p.status == s).count());
+        }
+        for p in plan.iter().filter(|p| p.status != "have") {
+            println!("  {} {} — {} [{}] ~ {:?}", p.status, p.artist, p.title, p.format, p.matches.first());
+        }
+        let similar = plan.iter().filter_map(|p| Some((p.discogs_id?, "have".to_string()))).collect();
+        let o = DiscogsImport { collection: Some("Discogs".into()), lock_new: Some(false), similar, ..Default::default() };
+        for _ in 0..2 {
+            let s = import_discogs_rows(&mut c, &rows, &o, |_| {}).unwrap();
+            println!("added {} here {} filed {} errors {:?}", s.imported, s.skipped, s.filed, s.errors);
+        }
+    }
+
+    #[test]
+    fn only_the_chosen_medium_is_filed() {
+        let mut c = db();
+        let o = DiscogsImport { medium: Some("digital".into()), collection: Some("D".into()), ..Default::default() };
+        let s = import_discogs_rows(&mut c, &rows(), &o, |_| {}).unwrap();
+        assert_eq!((s.imported, s.filed), (0, 0));
+        assert!(collections_list(&c, true).unwrap().is_empty(), "nothing to file makes no collection");
     }
 }

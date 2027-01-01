@@ -142,9 +142,44 @@ export interface ScanReport {
 
 export interface ScanDiscogsReport {
   totalRows: number;
-  physical: number;
-  digital: number;
   withCondition: number;
+  rows: DiscogsRow[];
+}
+
+/** One row of the export, and what the catalogue has for it. */
+export interface DiscogsRow {
+  artist: string;
+  title: string;
+  format: string;
+  medium: "physical" | "digital";
+  discogsId: number | null;
+  /** `have`: this exact Discogs release. `similar`: the same artist and title
+   *  under another edition, or not linked to Discogs. `new`: neither. */
+  status: "have" | "similar" | "new";
+  matches: {
+    id: number;
+    artist: string;
+    title: string;
+    medium: string;
+    format: string | null;
+    discogsId: number | null;
+    published: boolean;
+  }[];
+}
+
+/** For a `similar` row: file the release that is there, add a new one, or
+ *  leave the row out. */
+export type SimilarChoice = "have" | "new" | "skip";
+
+export interface DiscogsImport {
+  medium?: "physical" | "digital";
+  /** File every release of the export here, those already in the catalogue
+   *  too. Made if there is none of that name. */
+  collection?: string;
+  /** Whether a collection made here is locked against publishing. */
+  lockNew?: boolean;
+  /** By Discogs ID. A row left out of it is added. */
+  similar?: Record<number, SimilarChoice>;
 }
 
 export interface ScanBandcampReport {
@@ -560,9 +595,9 @@ export async function scanDiscogsCsv(path: string): Promise<ScanDiscogsReport> {
 
 export async function importDiscogsCsv(
   path: string,
-  mediumFilter?: "physical" | "digital",
+  options?: DiscogsImport,
 ): Promise<ImportSummary> {
-  return invoke<ImportSummary>("import_discogs_csv", { path, mediumFilter });
+  return invoke<ImportSummary>("import_discogs_csv", { path, options });
 }
 
 export interface ScanAppleReport {

@@ -25,6 +25,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { Section } from "./Section";
 import { ToolbarIconButton } from "./ToolbarIconButton";
 import { TickBox } from "./TickBox";
+import { DiscogsPreview, discogsPlan, type DiscogsChoices } from "./DiscogsPreview";
 import {
   exportMarkdown,
   getLibrarySummary,
@@ -45,7 +46,6 @@ import {
 } from "../lib/tauri";
 
 type Phase = "idle" | "scanning" | "ready" | "importing" | "done";
-type MediumFilter = "both" | "physical" | "digital";
 
 type ScanResult =
   | { kind: "folder"; report: ScanReport }
@@ -68,8 +68,8 @@ export interface LibraryController {
   error: string | null;
   exportMsg: string | null;
   exporting: boolean;
-  mediumFilter: MediumFilter;
-  setMediumFilter: (m: MediumFilter) => void;
+  discogs: DiscogsChoices;
+  setDiscogs: (c: DiscogsChoices) => void;
   // Apple import: only albums with every track bought.
   fullOnly: boolean;
   setFullOnly: (v: boolean) => void;
@@ -80,6 +80,8 @@ export interface LibraryController {
   exportMarkdownFile: () => Promise<void>;
   reset: () => void;
 }
+
+const NO_CHOICES: DiscogsChoices = { medium: "both", collection: "Discogs", lock: null, similar: {} };
 
 export function useLibrary(
   reloadKey: number,
@@ -109,8 +111,8 @@ export function useLibrary(
   const [progress, setProgress] = useState<ImportProgress | null>(null);
   const [last, setLast] = useState<ImportSummary | null>(null);
   const [error, setError] = useState<string | null>(null);
-  // Discogs-only: which media to import from the CSV.
-  const [mediumFilter, setMediumFilter] = useState<MediumFilter>("both");
+  // Discogs-only: what to take from the CSV, and where to file it.
+  const [discogs, setDiscogs] = useState<DiscogsChoices>(NO_CHOICES);
   const [fullOnly, setFullOnly] = useState(false);
 
   // --- Export ---------------------------------------------------------------
@@ -133,7 +135,7 @@ export function useLibrary(
     setLast(null);
     setError(null);
     setExportMsg(null);
-    setMediumFilter("both");
+    setDiscogs(NO_CHOICES);
     setFullOnly(false);
   }
 
@@ -214,6 +216,7 @@ export function useLibrary(
     setPhase("scanning");
     try {
       const report = await scanDiscogsCsv(picked);
+      setDiscogs(NO_CHOICES);
       setScan({ kind: "discogs", report });
       setPhase("ready");
     } catch (e) {
@@ -287,10 +290,7 @@ export function useLibrary(
           ? await importDirectory(pickedPath)
           : scan.kind === "apple"
             ? await importAppleXml(pickedPath, fullOnly)
-            : await importDiscogsCsv(
-              pickedPath,
-              mediumFilter === "both" ? undefined : mediumFilter,
-            );
+            : await importDiscogsCsv(pickedPath, discogsPlan(scan.report, discogs).options);
       setLast(summary);
       setPhase("done");
       onImported();
@@ -316,8 +316,8 @@ export function useLibrary(
     error,
     exportMsg,
     exporting,
-    mediumFilter,
-    setMediumFilter,
+    discogs,
+    setDiscogs,
     fullOnly,
     setFullOnly,
     pickFolder,
@@ -487,16 +487,7 @@ export function LibraryToolbar({ lib }: { lib: LibraryController }) {
 export function LibraryFlowPanel({ lib }: { lib: LibraryController }) {
   const { phase, pickedPath, scan, progress, last, error, exportMsg } = lib;
 
-  // How many rows the Import button will actually take in, given the Discogs
-  // medium filter.
-  const discogsImportCount =
-    scan?.kind === "discogs"
-      ? lib.mediumFilter === "physical"
-        ? scan.report.physical
-        : lib.mediumFilter === "digital"
-          ? scan.report.digital
-          : scan.report.totalRows
-      : 0;
+  const plan = scan?.kind === "discogs" ? discogsPlan(scan.report, lib.discogs) : null;
 
   // Apple: new albums only, narrowed to complete ones when asked.
   const appleImportCount =
@@ -508,7 +499,9 @@ export function LibraryFlowPanel({ lib }: { lib: LibraryController }) {
       ? scan.report.totalDirs
       : scan?.kind === "apple"
         ? appleImportCount
-        : discogsImportCount;
+        : plan
+          ? plan.adding + plan.filing
+          : 0;
 
   return (
     <Section
@@ -599,35 +592,7 @@ export function LibraryFlowPanel({ lib }: { lib: LibraryController }) {
               </label>
             </>
           ) : (
-            <>
-              <div className="mt-2 grid grid-cols-4 gap-2 text-xs">
-                <ScanStat label="rows" value={scan.report.totalRows.toLocaleString()} />
-                <ScanStat label="physical" value={scan.report.physical.toLocaleString()} tone="ok" />
-                <ScanStat label="digital" value={scan.report.digital.toLocaleString()} tone="ok" />
-                <ScanStat label="w/ cond" value={scan.report.withCondition.toLocaleString()} tone="muted" />
-              </div>
-              <div className="mt-2 flex items-center gap-2">
-                <span className="text-[10px] uppercase tracking-wide text-muted">
-                  import
-                </span>
-                <div className="flex rounded-md overflow-hidden border border-surface">
-                  {(["both", "physical", "digital"] as const).map((m) => (
-                    <button
-                      key={m}
-                      onClick={() => lib.setMediumFilter(m)}
-                      className={
-                        "px-2.5 py-1 text-xs capitalize transition-colors " +
-                        (lib.mediumFilter === m
-                          ? "bg-accent text-bg font-semibold"
-                          : "bg-surface text-fg hover:bg-surfaceHover")
-                      }
-                    >
-                      {m}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            </>
+            <DiscogsPreview report={scan.report} choices={lib.discogs} onChange={lib.setDiscogs} />
           )}
           <div className="mt-3 flex gap-2">
             <button
@@ -638,9 +603,8 @@ export function LibraryFlowPanel({ lib }: { lib: LibraryController }) {
                          disabled:cursor-not-allowed flex items-center gap-2
                          text-xs"
             >
-              <Play size={14} /> Import{" "}
-              {importCount.toLocaleString()}{" "}
-              {scan.kind === "discogs" ? "rows" : "releases"}
+              <Play size={14} />{" "}
+              {plan ? plan.button : `Import ${importCount.toLocaleString()} releases`}
             </button>
             <button
               onClick={lib.reset}
@@ -683,12 +647,19 @@ export function LibraryFlowPanel({ lib }: { lib: LibraryController }) {
           <div
             className={cn(
               "mt-2 grid gap-2 text-xs",
-              last.ignored > 0 ? "grid-cols-4" : "grid-cols-3",
+              last.ignored > 0 || scan?.kind === "discogs" ? "grid-cols-4" : "grid-cols-3",
             )}
           >
             <ScanStat label="scanned" value={last.scanned.toLocaleString()} />
             <ScanStat label="imported" value={last.imported.toLocaleString()} tone="ok" />
-            <ScanStat label="skipped" value={last.skipped.toLocaleString()} tone="muted" />
+            <ScanStat
+              label={scan?.kind === "discogs" ? "not added" : "skipped"}
+              value={last.skipped.toLocaleString()}
+              tone="muted"
+            />
+            {scan?.kind === "discogs" && (
+              <ScanStat label="filed" value={last.filed.toLocaleString()} tone="ok" />
+            )}
             {last.ignored > 0 && (
               <ScanStat label="ignored" value={last.ignored.toLocaleString()} tone="muted" />
             )}

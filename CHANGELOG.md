@@ -23,6 +23,20 @@ wave; an app-only change bumps ndisc alone. See
 
 ## Unreleased
 
+## 0.24.0 — 2027-01-01
+
+### Added
+- **A Discogs collection import can file into a collection.** It files the
+  releases that are already in the catalogue as well as the new ones, so your
+  Discogs collection can be a collection here. The name is yours to choose, and
+  a collection made this way can be left unlocked.
+- **A preview before a Discogs import**: how many releases are already here, how
+  many are new, and which look like one you have under another edition. For each
+  of those, choose to use yours, add another, or leave it out.
+
+### Changed
+- A CSV that isn't a Discogs collection export is refused.
+
 ## 0.23.3 — 2027-01-01
 
 ### Fixed
