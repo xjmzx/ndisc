@@ -23,6 +23,8 @@ wave; an app-only change bumps ndisc alone. See
 
 ## Unreleased
 
+## 0.23.1 — 2027-01-01
+
 ### Fixed
 - `catalogue.json`, `published.json` and `cover-marks.json` are replaced whole.
   They were rewritten in place, so another app reading at that moment could get
