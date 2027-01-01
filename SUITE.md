@@ -420,6 +420,46 @@ records a label's art file should do the same, or record the stem.
   GitHub as a second source, so a new clone can arrive with commits the grasp
   server does not have yet.
 
+#### Updating a grasp mirror
+
+After a minor release, once its GitHub build has finished. Shown for nplay
+0.10.0; change the name and the tag.
+
+1. Bring in GitHub's version and the new tag. Name any earlier tag grasp lacks
+   as well.
+
+   ```bash
+   git -C ~/code_ngit/nplay pull --ff-only https://github.com/xjmzx/nplay.git main
+   git -C ~/code_ngit/nplay fetch https://github.com/xjmzx/nplay.git tag v0.10.0
+   ```
+
+2. Push. This signs a public event, so check first that `ngit account whoami`
+   shows the npub in the mirror's address (`git -C ~/code_ngit/nplay remote -v`).
+
+   ```bash
+   git -C ~/code_ngit/nplay push origin main v0.10.0
+   ```
+
+3. Ask the grasp server itself what it has. `main` and the tag should match
+   GitHub.
+
+   ```bash
+   git ls-remote https://git.upleb.uk/<npub>/nplay.git
+   ```
+
+- **No clone on this machine yet:**
+  `git clone nostr://<npub>/git.upleb.uk/nplay ~/code_ngit/nplay`, then step 1.
+- **Never `--force`.** If a push is rejected, stop and find out why. The one
+  exception is a history rewritten on purpose.
+- **The last lines of a push are the result**: `main -> main` and `[new tag]`.
+  `unable to build proposal merge status events` is harmless here: ngit was
+  looking for merged Nostr pull requests, which the mirrors don't take.
+- **Relays (ngit 3.3.0).** A push goes to the repo's own relay and to the write
+  relays in the key's published list (kind 10002), so changing that list changes
+  it on every machine. ngit's built-in defaults are for lookups;
+  `git config --global nostr.relay-default-set '<url>;<url>'` replaces them, per
+  machine.
+
 ---
 
 ## The Nostr wire contract (canonical)
