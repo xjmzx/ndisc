@@ -23,6 +23,13 @@ wave; an app-only change bumps ndisc alone. See
 
 ## Unreleased
 
+## 0.28.0 — 2027-01-01
+
+### Added
+- **`catalogue.json` lists releases that have no folder**, such as a record never
+  ripped, so nplay can show the whole discography. They are in a list of their
+  own, `withoutFolder`, and the apps that read the file today are unaffected.
+
 ## 0.27.0 — 2027-01-01
 
 ### Added

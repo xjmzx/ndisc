@@ -225,7 +225,12 @@ device:
   never `generatedAt`**, and only between files with the same `id`. Release and
   collection ids mean nothing without it.
 
-A release with no folder at all is still left out of the file.
+- **`withoutFolder`** (ndisc 0.28.0): releases with no folder at all, in a list
+  apart from `releases`, whose readers join every row by `dir`. Omitted when there
+  are none.
+
+nplay 0.14.0 finds albums on another device by `relpath`, in whichever of its own
+library folders has that path, and lists what isn't there as not on this device.
 
 **`cover-marks.json` (ndisc, unreleased after 0.16.2).** ndisc writes the mark
 it draws on each cover — medium, source colour (null = grey), partial copy,

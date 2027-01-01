@@ -6117,6 +6117,11 @@ pub struct CatalogueManifest {
     /// present, so a reader can tell "no collections" from an older ndisc.
     pub collections: Vec<CatalogueCollection>,
     pub releases: Vec<CatalogueRelease>,
+    /// Releases with no folder, such as a record never ripped (ndisc 0.28.0).
+    /// Apart from `releases`, whose readers join every row by `dir`; here that
+    /// is an empty string. Omitted when there are none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub without_folder: Vec<CatalogueRelease>,
 }
 
 /// One release's cover mark, as ndisc's own cover grids draw it: the medium
@@ -6244,8 +6249,9 @@ fn discography_mark(
     .map_err(|e| e.to_string())
 }
 
-/// Write `catalogue.json` beside `published.json`. Every release that has a
-/// folder on disk (the join key); label/catalog are null when unset.
+/// Write `catalogue.json` beside `published.json`: every release that has a
+/// folder on disk (the join key), and apart from them those that have none.
+/// label/catalog are null when unset. Returns how many have a folder.
 fn write_catalogue_manifest(
     conn: &rusqlite::Connection,
     dir: &std::path::Path,
@@ -6254,12 +6260,12 @@ fn write_catalogue_manifest(
 ) -> Result<usize, String> {
     let mut stmt = conn
         .prepare(
-            "SELECT id, artist, title, file_path,
+            "SELECT id, artist, title,
+                    CASE WHEN TRIM(COALESCE(file_path,'')) = '' THEN '' ELSE file_path END,
                     NULLIF(TRIM(COALESCE(label,'')),''),
                     NULLIF(TRIM(COALESCE(catalog_number,'')),''),
                     CASE WHEN typeof(year) = 'integer' THEN year END
                FROM releases
-              WHERE file_path IS NOT NULL AND TRIM(file_path) <> ''
               ORDER BY artist, title, id",
         )
         .map_err(|e| e.to_string())?;
@@ -6314,6 +6320,9 @@ fn write_catalogue_manifest(
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0);
+    let discography = discography_mark(conn, &collections, &releases, now)?;
+    let (releases, without_folder): (Vec<_>, Vec<_>) =
+        releases.into_iter().partition(|r| !r.dir.is_empty());
     let manifest = CatalogueManifest {
         // 2: releases carry `locked`. A reader must not take a missing flag in
         // a version-1 file to mean "not locked". `collections` came later and
@@ -6321,7 +6330,7 @@ fn write_catalogue_manifest(
         // and a release's `root`, `relpath` and `year`.
         version: 2,
         generated_at: now,
-        discography: discography_mark(conn, &collections, &releases, now)?,
+        discography,
         library_root,
         roots: roots
             .iter()
@@ -6329,6 +6338,7 @@ fn write_catalogue_manifest(
             .collect(),
         collections,
         releases,
+        without_folder,
     };
     let path = dir.join("catalogue.json");
     let json = serde_json::to_string_pretty(&manifest).map_err(|e| e.to_string())?;
@@ -20131,6 +20141,25 @@ mod library_roots_tests {
         assert_eq!(at("/Volumes/Disk/Apple/Music/A/B"), some("music_apple", "A/B"), "the drive needn't be there");
         assert_eq!(at("/Users/b/Music/lib-covers/A/B"), None);
         assert_eq!(at("/Volumes/Disk/Other/A/B"), None);
+    }
+
+    #[test]
+    fn a_release_without_a_folder_is_listed_apart() {
+        let (c, roots) = two_releases("/data/music", "/data/music_mixes");
+        assert!(written(&c, "none", &roots).get("withoutFolder").is_none(), "omitted when there are none");
+        c.execute_batch(
+            "INSERT INTO releases (artist, title, year) VALUES ('T', 'Vinyl', 1996);
+             INSERT INTO releases (artist, title, file_path) VALUES ('T', 'Blank', '  ');",
+        )
+        .unwrap();
+        let v = written(&c, "apart", &roots);
+        // Every row here still has a folder, as its readers expect.
+        let rows = v["releases"].as_array().unwrap();
+        assert!(rows.len() == 2 && rows.iter().all(|r| r["dir"] != ""));
+        let apart = v["withoutFolder"].as_array().unwrap();
+        assert_eq!(apart.len(), 2);
+        assert_eq!((&apart[1]["title"], &apart[1]["year"]), (&"Vinyl".into(), &1996.into()));
+        assert!(apart[1].get("root").is_none());
     }
 
     #[test]
