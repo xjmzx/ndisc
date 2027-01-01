@@ -15,6 +15,7 @@ import {
   Image as ImageIcon,
   Plus,
   ArrowLeftToLine,
+  ArrowUpToLine,
   Loader2,
   Pencil,
   RefreshCcw,
@@ -60,7 +61,8 @@ import {
   setCoverArtUrl,
   setReleaseNotes,
   setReleaseCatalogNumber,
-  removeReleaseSource,
+  removeReleaseLink,
+  setFirstReleaseLink,
   setReleaseLink,
   type ReleaseLinkState,
   setReleaseDiscTotal,
@@ -739,23 +741,32 @@ export function ReleaseDetail({
     applyEdit({ discTotal: next });
   }
 
-  // The one link box: a release link sets an id, anything else becomes the
-  // source. Sorted backend-side (set_release_link); LinkBox shows a source
-  // before it's saved, and why a link was refused.
+  // The one link box: a release link sets an id, anything else joins the
+  // release's links. Sorted backend-side (set_release_link); LinkBox shows a
+  // link before it's saved, and why one was refused.
   async function onChangeLink(v: string | null) {
     if (!release.id) return;
     applyLinkState(await setReleaseLink(release.id, v ?? ""));
   }
 
-  async function onRemoveSource() {
-    if (!release.id || !release.source) return;
-    const yes = await ask(`Remove this source?\n\n${release.source}`, {
-      title: "Remove source",
+  async function onRemoveLink(url: string) {
+    if (!release.id) return;
+    const yes = await ask(`Remove this link?\n\n${url}`, {
+      title: "Remove link",
       kind: "warning",
     });
     if (!yes) return;
     try {
-      applyLinkState(await removeReleaseSource(release.id));
+      applyLinkState(await removeReleaseLink(release.id, url));
+    } catch (e) {
+      setLatestOp({ kind: "error", text: String(e) });
+    }
+  }
+
+  async function onFirstLink(url: string) {
+    if (!release.id) return;
+    try {
+      applyLinkState(await setFirstReleaseLink(release.id, url));
     } catch (e) {
       setLatestOp({ kind: "error", text: String(e) });
     }
@@ -766,11 +777,16 @@ export function ReleaseDetail({
       next.discogsId === (release.discogsId ?? null) &&
       next.musicbrainzReleaseId === (release.musicbrainzReleaseId ?? null) &&
       next.source === (release.source ?? null);
-    if (unchanged) return; // backend wrote nothing, so nothing goes stale
+    if (unchanged) {
+      // Nothing published changed, so nothing goes stale.
+      onChanged({ ...release, moreLinks: next.moreLinks });
+      return;
+    }
     applyEdit({
       discogsId: next.discogsId,
       musicbrainzReleaseId: next.musicbrainzReleaseId,
       source: next.source,
+      moreLinks: next.moreLinks,
     });
   }
 
@@ -819,7 +835,7 @@ export function ReleaseDetail({
     ["format", release.format],
     ["label", release.label],
     ["catalog #", release.catalogNumber],
-    ["source", release.source],
+    ["links", release.source],
     ["file path", release.filePath],
   ];
 
@@ -892,20 +908,32 @@ export function ReleaseDetail({
                   release={release}
                   onChange={onChangePaired}
                 />
+              ) : label === "links" ? (
+                // One row per link. Only the first is published, so the others
+                // can be moved there.
+                [release.source ?? null, ...(release.moreLinks ?? [])].map(
+                  (url, i) => (
+                    <NaRow
+                      key={`link-${url ?? i}`}
+                      label={i === 0 ? "link" : `link ${i + 1}`}
+                      value={toDisplay(url)}
+                      onRemove={
+                        release.id != null &&
+                        !!url?.trim() &&
+                        (i > 0 || !sourceRepeatsId(release))
+                          ? () => void onRemoveLink(url)
+                          : undefined
+                      }
+                      onFirst={
+                        i > 0 && release.id != null && url
+                          ? () => void onFirstLink(url)
+                          : undefined
+                      }
+                    />
+                  ),
+                )
               ) : (
-                <NaRow
-                  key={label}
-                  label={label}
-                  value={toDisplay(value)}
-                  onRemove={
-                    label === "source" &&
-                    release.id != null &&
-                    !!release.source?.trim() &&
-                    !sourceRepeatsId(release)
-                      ? onRemoveSource
-                      : undefined
-                  }
-                />
+                <NaRow key={label} label={label} value={toDisplay(value)} />
               ),
             )}
             {(release.trackCount != null || release.trackTotal != null) && (
@@ -1114,8 +1142,8 @@ export function ReleaseDetail({
           width="w-32"
         />
         {/* Link box — a release link sets the id shown (Discogs, else
-            MusicBrainz); a master, release group or release page becomes the
-            source. Paired with the per-release Discogs enrich. */}
+            MusicBrainz); a master, release group or release page is
+            added to its links. Paired with the per-release Discogs enrich. */}
         <LinkBox
           key={`link-${release.id ?? "new"}`}
           releaseId={release.id ?? null}
@@ -1431,10 +1459,13 @@ function NaRow({
   label,
   value,
   onRemove,
+  onFirst,
 }: {
   label: string;
   value: string | null;
   onRemove?: () => void;
+  /** Move this link to the front. */
+  onFirst?: () => void;
 }) {
   const isUrl =
     value !== null &&
@@ -1460,6 +1491,17 @@ function NaRow({
           </button>
         ) : (
           <span className="block truncate select-text">{value}</span>
+        )}
+        {onFirst && (
+          <button
+            type="button"
+            onClick={onFirst}
+            title="Put this link first. Only the first link is published."
+            aria-label={`Put ${label} first`}
+            className="shrink-0 text-muted hover:text-accent transition-colors"
+          >
+            <ArrowUpToLine size={12} />
+          </button>
         )}
         {onRemove && (
           <button

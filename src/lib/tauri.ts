@@ -30,6 +30,8 @@ export interface Release {
   /** Every source, in order (the first is `sourceLabel`), at most 5. See
    *  docs/multi-source-design-2026-12-09.md. */
   sourceLabels?: string[];
+  /** Links after `source`, in order. Local: only `source` is published. */
+  moreLinks?: string[];
   // Per-release pairing override: null/undefined = auto (the default from its
   // source and files), true = forced paired (physical + digital), false =
   // forced solo.
@@ -464,13 +466,14 @@ export async function setReleaseCatalogNumber(
 // The release pane's one link box: a Discogs or MusicBrainz release (or a bare
 // id), a Discogs master or MusicBrainz release group, or a release page on any
 // https site. The backend sorts it into discogs_id, musicbrainz_release_id or
-// source and returns the new state; anything else rejects with a message. A
-// master or release group also rejects when there's already a real source.
+// the links and returns the new state; anything else rejects with a message.
+// A link is added after the ones already there, up to five.
 // Empty clears the id the box shows (Discogs first, else MusicBrainz).
 export interface ReleaseLinkState {
   discogsId: number | null;
   musicbrainzReleaseId: string | null;
   source: string | null;
+  moreLinks: string[];
 }
 
 export async function setReleaseLink(
@@ -480,13 +483,13 @@ export async function setReleaseLink(
   return invoke<ReleaseLinkState>("set_release_link", { releaseId, value });
 }
 
-// What saving a source link would do: the cleaned link (exactly what is saved
-// and published), its site's name, the real source it replaces, and whether
-// it's already the source.
+// What saving a link would do: the cleaned link (exactly what is saved), its
+// site's name, its place among the release's links (from 1; only the first is
+// published), and whether it's already one of them.
 export interface SourcePreview {
   url: string;
   site: string;
-  replaces: string | null;
+  position: number;
   unchanged: boolean;
 }
 
@@ -500,11 +503,20 @@ export async function checkReleaseLink(
   return invoke<SourcePreview | null>("check_release_link", { releaseId, value });
 }
 
-// Remove the source. The release's own id link takes its place, if it has one.
-export async function removeReleaseSource(
+// Remove one link. The next takes its place, or the release's own id link.
+export async function removeReleaseLink(
   releaseId: number,
+  url: string,
 ): Promise<ReleaseLinkState> {
-  return invoke<ReleaseLinkState>("remove_release_source", { releaseId });
+  return invoke<ReleaseLinkState>("remove_release_link", { releaseId, url });
+}
+
+// Make one of the links the first, which is the one published.
+export async function setFirstReleaseLink(
+  releaseId: number,
+  url: string,
+): Promise<ReleaseLinkState> {
+  return invoke<ReleaseLinkState>("set_first_release_link", { releaseId, url });
 }
 
 export async function setReleaseDiscogsId(

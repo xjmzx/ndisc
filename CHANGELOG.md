@@ -23,6 +23,24 @@ wave; an app-only change bumps ndisc alone. See
 
 ## Unreleased
 
+## 0.26.0 — 2027-01-01
+
+### Added
+- **A release can have up to five links**, such as its Bandcamp page, its Apple
+  Music page and its Discogs master. The link box adds a link and no longer
+  replaces the one that's there. The card lists them, and any can be moved to the
+  front or removed. **Only the first is published for now**, so adding a further
+  link doesn't make a published release need publishing again.
+- **Merging keeps both releases' links**, and shows which ones it adds. If that
+  would make more than five, it stops before changing anything.
+- **A library folder can name the source of what it finds**: `"acquired": "Apple
+  Music"` on a root in `roots.json`. New releases found there get that source,
+  with "(partial)" when only some of the tracks are there.
+
+### Changed
+- A Discogs master or MusicBrainz release group is added like any other link,
+  instead of being refused when there's already one.
+
 ## 0.25.1 — 2027-01-01
 
 ### Fixed

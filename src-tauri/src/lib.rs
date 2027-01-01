@@ -228,6 +228,11 @@ pub struct Release {
     pub condition: Option<String>,
     pub notes: Option<String>,
     pub source: Option<String>,
+    // Further links for the release, in order, after `source` (MAX_LINKS in
+    // all). Local for now: only `source` is published. Empty unless `source`
+    // is a real one (see LinkState).
+    #[serde(default)]
+    pub more_links: Vec<String>,
     pub file_path: Option<String>,
     pub cover_art_path: Option<String>,
     pub cover_art_url: Option<String>,
@@ -501,6 +506,8 @@ struct SuiteRootEntry {
     collection: Option<String>,
     #[serde(default)]
     category: Option<String>,
+    #[serde(default)]
+    acquired: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -520,6 +527,8 @@ pub struct LibraryRoot {
     pub collection: Option<String>,
     /// Category new releases under this root get.
     pub category: Option<String>,
+    /// Source name new releases under this root get ("Apple Music").
+    pub acquired: Option<String>,
     /// The configured `libraryRoot` (see `library_root`).
     pub primary: bool,
 }
@@ -571,6 +580,7 @@ fn discovery_roots_from(primary: Option<&str>, manifest: &SuiteRootsManifest) ->
             path: p.to_owned(),
             collection: named.and_then(|(_, e)| non_empty(&e.collection)),
             category: named.and_then(|(_, e)| non_empty(&e.category)),
+            acquired: named.and_then(|(_, e)| non_empty(&e.acquired)),
             primary: true,
         });
     }
@@ -592,6 +602,7 @@ fn discovery_roots_from(primary: Option<&str>, manifest: &SuiteRootsManifest) ->
                 path: path.to_owned(),
                 collection: non_empty(&e.collection),
                 category: non_empty(&e.category),
+                acquired: non_empty(&e.acquired),
                 primary: false,
             });
         }
@@ -663,6 +674,19 @@ fn apply_root_to_new_release(
             params![cat, release_id],
         )
         .map_err(|e| e.to_string())?;
+    }
+    if let Some(name) = &root.acquired {
+        // Named as the Apple Music import names it: only part of the album
+        // here means that source gave part of it.
+        let partial: bool = conn
+            .query_row(
+                "SELECT COALESCE(track_count < track_total, 0) FROM releases WHERE id = ?1",
+                params![release_id],
+                |r| r.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        let name = if partial { format!("{name} (partial)") } else { name.clone() };
+        write_sources(conn, release_id, &[name])?;
     }
     if let Some(name) = &root.collection {
         let id = match collection_ids.get(name) {
@@ -848,6 +872,8 @@ fn open(app: &tauri::AppHandle) -> Result<Connection, String> {
     // docs/multi-source-design-2026-12-09.md.
     ensure_column(&conn, "releases", "source_labels", "TEXT")?;
     ensure_source_list_sync(&conn)?;
+    // The links after `source`, as a JSON array of addresses in order.
+    ensure_column(&conn, "releases", "more_links", "TEXT")?;
     // Per-release pairing override (NULL auto / 0 solo / 1 paired) — see
     // Release.paired_override. Lets Bandcamp-style dual-nature sources be marked
     // physical per release instead of via one source-wide flag.
@@ -1729,6 +1755,9 @@ fn restore_release(app: tauri::AppHandle, release: Release) -> Result<i64, Strin
     if release.source_labels.len() > 1 {
         write_sources(&conn, id, &release.source_labels)?;
     }
+    if !release.more_links.is_empty() {
+        write_more_links(&conn, id, &release.more_links)?;
+    }
     Ok(id)
 }
 
@@ -2541,6 +2570,10 @@ fn set_release_discogs_id(
     .map_err(|e| e.to_string())?;
     // discogs_id (`i` tag) and source are both published — mark stale.
     mark_unpublished(&conn, release_id)?;
+    // The source may have gone, or now only repeat the id: a further link
+    // takes its place.
+    let cur = read_link_state(&conn, release_id)?;
+    write_link_state(&conn, release_id, &cur, &cur.clone().settled())?;
     Ok(parsed)
 }
 
@@ -2553,7 +2586,9 @@ fn set_release_discogs_id(
 //     (Bandcamp album/track, Apple Music album, Spotify album, or a page on
 //     any other https site that passes source_links)
 //   Discogs master or MusicBrainz release group
-//                        → source, only if there's no real one yet
+//                        → source
+// A release can have several links, up to MAX_LINKS: the first is `source`, the
+// rest `more_links`. Adding one never replaces another.
 // A master is never an id: master and release ids are separate sets of
 // numbers, so one saved as `discogs_id` would name some other release.
 // Anything else is rejected with a message saying what was expected, and
@@ -2568,7 +2603,7 @@ enum LinkInput {
     // canonical form. Becomes the source.
     Store(String),
     // A Discogs master or MusicBrainz release group: it points at the release
-    // without saying which version. Becomes the source only if there isn't one.
+    // without saying which version. Also a link, never an id.
     Reference(String),
 }
 
@@ -2754,13 +2789,18 @@ fn is_discogs_release_url(s: &str) -> bool {
         && path.split('/').any(|seg| seg.eq_ignore_ascii_case("release"))
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct LinkState {
     discogs_id: Option<i64>,
     musicbrainz_release_id: Option<String>,
     source: Option<String>,
+    // The links after `source`. Always empty when `source` isn't a real one.
+    more_links: Vec<String>,
 }
+
+// Links per release, `source` included.
+const MAX_LINKS: usize = 5;
 
 impl LinkState {
     // True when the source only repeats this release's own id, as ndisc fills
@@ -2790,30 +2830,53 @@ impl LinkState {
             .map(discogs_release_url)
             .or_else(|| self.musicbrainz_release_id.as_deref().map(musicbrainz_release_url))
     }
+
+    // Every real link, in order.
+    fn links(&self) -> Vec<String> {
+        let first = self.source.iter().filter(|_| self.has_real_source());
+        first.chain(&self.more_links).cloned().collect()
+    }
+
+    // The same ids with these links. With none, the source is the release's
+    // own id as a link.
+    fn with_links(&self, links: Vec<String>) -> LinkState {
+        let mut next = LinkState { source: None, more_links: Vec::new(), ..self.clone() };
+        let mut links = links.into_iter();
+        next.source = links.next().or_else(|| next.link_from_ids());
+        next.more_links = links.collect();
+        next
+    }
+
+    // Keeps the rule that further links only follow a real source.
+    fn settled(self) -> LinkState {
+        if self.more_links.is_empty() || self.has_real_source() {
+            return self;
+        }
+        self.with_links(self.more_links.clone())
+    }
 }
 
 // Pure routing: the current state + one parsed input → the new state.
-// Source rules: a release page always becomes the source, replacing whatever
-// was there (the link box shows what it replaces first). A reference never
-// replaces a real source. With no real source, the source is the release's own
-// id as a link, Discogs before MusicBrainz, so setting or clearing an id
-// updates it. Clearing removes the id the box shows (Discogs first, else
-// MusicBrainz).
+// A page or a reference joins the end of the links, unless it's already one of
+// them; past MAX_LINKS it's refused, so nothing is lost silently. With no real
+// source, the source is the release's own id as a link, Discogs before
+// MusicBrainz, so setting or clearing an id updates it. Clearing removes the id
+// the box shows (Discogs first, else MusicBrainz).
 fn route_link(cur: &LinkState, input: LinkInput) -> Result<LinkState, String> {
     let mut next = cur.clone();
     match input {
         LinkInput::Discogs(id) => next.discogs_id = Some(id),
         LinkInput::MusicBrainz(m) => next.musicbrainz_release_id = Some(m),
-        LinkInput::Store(url) => {
-            next.source = Some(url);
-            return Ok(next);
-        }
-        LinkInput::Reference(url) => {
-            if cur.has_real_source() && cur.source.as_deref() != Some(url.as_str()) {
-                return Err("This release already has a source, so it was kept!".into());
+        LinkInput::Store(url) | LinkInput::Reference(url) => {
+            let mut links = cur.links();
+            if links.contains(&url) {
+                return Ok(next);
             }
-            next.source = Some(url);
-            return Ok(next);
+            if links.len() >= MAX_LINKS {
+                return Err(format!("This release already has {MAX_LINKS} links. Remove one first!"));
+            }
+            links.push(url);
+            return Ok(cur.with_links(links));
         }
         LinkInput::Clear => {
             if cur.discogs_id.is_some() {
@@ -2828,43 +2891,92 @@ fn route_link(cur: &LinkState, input: LinkInput) -> Result<LinkState, String> {
     if !cur.has_real_source() {
         next.source = next.link_from_ids();
     }
-    Ok(next)
+    Ok(next.settled())
 }
 
-// Remove a real source. What's left is the release's own id as a link, if it
-// has one. A source that only repeats the id isn't a real one, so it stays.
-fn without_source(cur: &LinkState) -> LinkState {
-    let mut next = cur.clone();
-    if cur.has_real_source() {
-        next.source = next.link_from_ids();
+// Remove one real link. The next takes its place; with none left, the source is
+// the release's own id as a link, if it has one. A source that only repeats the
+// id isn't a real one, so it stays.
+fn without_link(cur: &LinkState, url: &str) -> LinkState {
+    let links = cur.links();
+    if !links.iter().any(|l| l == url) {
+        return cur.clone();
     }
-    next
+    cur.with_links(links.into_iter().filter(|l| l != url).collect())
+}
+
+// Put one of the links first, which makes it the published source.
+fn with_link_first(cur: &LinkState, url: &str) -> LinkState {
+    let links = cur.links();
+    if !links.iter().any(|l| l == url) {
+        return cur.clone();
+    }
+    let rest = links.into_iter().filter(|l| l != url);
+    cur.with_links(std::iter::once(url.to_string()).chain(rest).collect())
+}
+
+// The links two releases have between them: the first's, then the second's it
+// lacks. Refused past MAX_LINKS, since only the owner can say which to drop.
+fn merge_links(first: &LinkState, second: &LinkState) -> Result<Vec<String>, String> {
+    let mut out = first.links();
+    for l in second.links() {
+        if !out.contains(&l) {
+            out.push(l);
+        }
+    }
+    if out.len() > MAX_LINKS {
+        return Err(format!(
+            "These two releases have {} different links, and one can keep {MAX_LINKS}. \
+             Remove some first. Nothing was merged.",
+            out.len()
+        ));
+    }
+    Ok(out)
+}
+
+fn write_more_links(conn: &Connection, release_id: i64, links: &[String]) -> Result<(), String> {
+    let json = (!links.is_empty())
+        .then(|| serde_json::to_string(links))
+        .transpose()
+        .map_err(|e| e.to_string())?;
+    conn.execute(
+        "UPDATE releases SET more_links = ?1, updated_at = strftime('%s','now') WHERE id = ?2",
+        params![json, release_id],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 fn read_link_state(conn: &Connection, release_id: i64) -> Result<LinkState, String> {
     conn.query_row(
-        "SELECT discogs_id, musicbrainz_release_id, source FROM releases WHERE id = ?1",
+        "SELECT discogs_id, musicbrainz_release_id, source, more_links FROM releases WHERE id = ?1",
         params![release_id],
         |r| {
             Ok(LinkState {
                 discogs_id: r.get(0)?,
                 musicbrainz_release_id: r.get(1)?,
                 source: r.get(2)?,
+                more_links: parse_sources(r.get::<_, Option<String>>(3)?.as_deref()),
             })
         },
     )
     .map_err(|e| e.to_string())
 }
 
-// Save a changed link state. All three fields are published (`i` tags +
-// `source`), so a change marks the release stale; no change writes nothing.
+// Save a changed link state. The ids and `source` are published, so a change to
+// one marks the release stale. `more_links` isn't, so a change to it alone
+// leaves a published release published. No change writes nothing.
 fn write_link_state(
     conn: &Connection,
     release_id: i64,
     cur: &LinkState,
     next: &LinkState,
 ) -> Result<(), String> {
-    if next == cur {
+    if next.more_links != cur.more_links {
+        write_more_links(conn, release_id, &next.more_links)?;
+    }
+    let published = |s: &LinkState| (s.discogs_id, s.musicbrainz_release_id.clone(), s.source.clone());
+    if published(next) == published(cur) {
         return Ok(());
     }
     conn.execute(
@@ -2883,12 +2995,12 @@ fn write_link_state(
 #[derive(Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct SourcePreview {
-    // The cleaned link: exactly what is saved and published.
+    // The cleaned link: exactly what is saved.
     url: String,
     site: String,
-    // The real source it would replace, if any.
-    replaces: Option<String>,
-    // Already the source, so saving would change nothing.
+    // Its place among the links, from 1. Only the first is published.
+    position: usize,
+    // Already one of the links, so saving would change nothing.
     unchanged: bool,
 }
 
@@ -2902,7 +3014,7 @@ fn preview_link(cur: &LinkState, value: &str) -> Result<Option<SourcePreview>, S
     let unchanged = next == *cur;
     Ok(Some(SourcePreview {
         site: source_links::site_name(&url),
-        replaces: cur.source.clone().filter(|_| !unchanged && cur.has_real_source()),
+        position: next.links().iter().position(|l| *l == url).map_or(1, |i| i + 1),
         unchanged,
         url,
     }))
@@ -2918,17 +3030,27 @@ fn check_release_link(
 ) -> Result<Option<SourcePreview>, String> {
     let cur = match release_id {
         Some(id) => read_link_state(&open(&app)?, id)?,
-        None => LinkState { discogs_id: None, musicbrainz_release_id: None, source: None },
+        None => LinkState::default(),
     };
     preview_link(&cur, &value)
 }
 
-// Remove a release's source (see `without_source`).
+// Remove one of a release's links (see `without_link`).
 #[tauri::command]
-fn remove_release_source(app: tauri::AppHandle, release_id: i64) -> Result<LinkState, String> {
+fn remove_release_link(app: tauri::AppHandle, release_id: i64, url: String) -> Result<LinkState, String> {
     let conn = open(&app)?;
     let cur = read_link_state(&conn, release_id)?;
-    let next = without_source(&cur);
+    let next = without_link(&cur, &url);
+    write_link_state(&conn, release_id, &cur, &next)?;
+    Ok(next)
+}
+
+// Make one of a release's links the first, which is the one published.
+#[tauri::command]
+fn set_first_release_link(app: tauri::AppHandle, release_id: i64, url: String) -> Result<LinkState, String> {
+    let conn = open(&app)?;
+    let cur = read_link_state(&conn, release_id)?;
+    let next = with_link_first(&cur, &url);
     write_link_state(&conn, release_id, &cur, &next)?;
     Ok(next)
 }
@@ -3792,6 +3914,7 @@ fn row_to_release(row: &rusqlite::Row) -> rusqlite::Result<Release> {
         genre_quinary: row.get(35)?,
         musicbrainz_release_id: row.get(36)?,
         source_labels: parse_sources(row.get::<_, Option<String>>(37)?.as_deref()),
+        more_links: parse_sources(row.get::<_, Option<String>>(38)?.as_deref()),
     })
 }
 
@@ -3823,7 +3946,7 @@ const RELEASE_SELECT_COLS: &str =
      last_published_at, last_published_naddr, track_count, track_total,
      disc_total, video_count, publish_state, last_published_event_id,
      source_label, paired_override, genre_quaternary, genre_quinary,
-     musicbrainz_release_id, source_labels";
+     musicbrainz_release_id, source_labels, more_links";
 
 #[tauri::command]
 fn list_releases(
@@ -10776,6 +10899,16 @@ async fn merge_releases(
     // resurrecting the duplicate you just merged. Recorded below so it doesn't.
     let loser_dir = loser.file_path.clone();
 
+    // Links combine too, and before anything is retracted: too many refuses.
+    let link_state = |r: &Release| LinkState {
+        discogs_id: r.discogs_id,
+        musicbrainz_release_id: r.musicbrainz_release_id.clone(),
+        source: r.source.clone(),
+        more_links: r.more_links.clone(),
+    };
+    let links = merge_links(&link_state(&survivor), &link_state(&loser))?;
+    let had_links = link_state(&survivor).links().len();
+
     let mut folded: Vec<String> = Vec::new();
     let mut wire = false;
     // Descriptive + provenance (wire flag per release_event's tag set).
@@ -10790,7 +10923,19 @@ async fn merge_releases(
     let country = fold_str(&mut folded, &mut wire, "country", true, survivor.country, loser.country);
     let condition = fold_str(&mut folded, &mut wire, "condition", true, survivor.condition, loser.condition);
     let notes = fold_str(&mut folded, &mut wire, "notes", true, survivor.notes, loser.notes);
-    let source = fold_str(&mut folded, &mut wire, "source", true, survivor.source, loser.source);
+    let (source, more_links) = match links.split_first() {
+        Some((first, rest)) => {
+            if links.len() > had_links {
+                folded.push("links".to_string());
+            }
+            wire |= survivor.source.as_deref() != Some(first.as_str());
+            (Some(first.clone()), rest.to_vec())
+        }
+        None => (
+            fold_str(&mut folded, &mut wire, "source", true, survivor.source, loser.source),
+            Vec::new(),
+        ),
+    };
     let cover_art_url = fold_str(&mut folded, &mut wire, "image", true, survivor.cover_art_url, loser.cover_art_url);
     let release_type = fold_str(&mut folded, &mut wire, "type", true, survivor.release_type, loser.release_type);
     let category = fold_str(&mut folded, &mut wire, "category", true, survivor.category, loser.category);
@@ -10876,6 +11021,9 @@ async fn merge_releases(
     )
     .map_err(|e| e.to_string())?;
     write_sources(&tx, survivor_id, &merged_sources)?;
+    if more_links != survivor.more_links {
+        write_more_links(&tx, survivor_id, &more_links)?;
+    }
     // The survivor is now both releases, so it joins every collection the
     // loser was filed in (before the delete trigger drops the loser's rows).
     // A lock comes with it — the safe direction.
@@ -15113,7 +15261,7 @@ fn import_directory_blocking(app: tauri::AppHandle, root: String) -> Result<Impo
     // "Import folder…" path as well as for a rescan.
     let roots: Vec<LibraryRoot> = discovery_roots(&app)
         .into_iter()
-        .filter(|r| r.collection.is_some() || r.category.is_some())
+        .filter(|r| r.collection.is_some() || r.category.is_some() || r.acquired.is_some())
         .collect();
     let mut collection_ids: HashMap<String, i64> = HashMap::new();
 
@@ -17788,7 +17936,8 @@ pub fn run() {
             set_release_discogs_id,
             set_release_link,
             check_release_link,
-            remove_release_source,
+            remove_release_link,
+            set_first_release_link,
             set_release_disc_total,
             preview_release_tags,
             write_release_tags,
@@ -18099,6 +18248,7 @@ mod schema_v1 {
             video_count: None,
             source_label: None,
             source_labels: Vec::new(),
+            more_links: Vec::new(),
             paired_override: None,
         }
     }
@@ -18302,6 +18452,7 @@ mod schema_v2 {
             video_count: None,
             source_label: None,
             source_labels: Vec::new(),
+            more_links: Vec::new(),
             paired_override: None,
         }
     }
@@ -19709,6 +19860,33 @@ mod library_roots_tests {
     }
 
     #[test]
+    fn a_folder_can_name_the_source_of_what_it_finds() {
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch(SCHEMA).unwrap();
+        for (col, kind) in [("source_label", "TEXT"), ("source_labels", "TEXT"), ("track_count", "INTEGER"), ("track_total", "INTEGER")] {
+            ensure_column(&c, "releases", col, kind).unwrap();
+        }
+        c.execute_batch(
+            "INSERT INTO releases (id, artist, title, track_count, track_total) VALUES
+               (1, 'A', 'Two of twelve', 2, 12), (2, 'A', 'Whole', 9, 9), (3, 'A', 'Video only', 0, NULL);",
+        )
+        .unwrap();
+        let m = manifest(r#"{"roots":{
+            "music_apple": {"type":"source","paths":["/apple"],"acquired":"Apple Music"},
+            "music":       {"type":"source","paths":["/music"]}
+        }}"#);
+        let roots = discovery_roots_from(Some("/music"), &m);
+        let apple = root_for_path(&roots, "/apple/A/T").unwrap();
+        for id in 1..=3 {
+            apply_root_to_new_release(&c, apple, id, &mut HashMap::new()).unwrap();
+        }
+        assert_eq!(read_sources(&c, 1).unwrap(), ["Apple Music (partial)"]);
+        assert_eq!(read_sources(&c, 2).unwrap(), ["Apple Music"]);
+        assert_eq!(read_sources(&c, 3).unwrap(), ["Apple Music"]);
+        assert_eq!(root_for_path(&roots, "/music/A/T").unwrap().acquired, None);
+    }
+
+    #[test]
     fn a_mix_is_filed_into_a_new_locked_collection_and_reuses_it() {
         let c = Connection::open_in_memory().unwrap();
         c.execute_batch(SCHEMA).unwrap();
@@ -20549,7 +20727,9 @@ mod enrich_missing_selection {
 #[cfg(test)]
 mod release_link_box {
     use super::{
-        parse_link_input, preview_link, without_source, LinkInput, LinkState, SourcePreview,
+        ensure_column, merge_links, params, parse_link_input, preview_link, read_link_state,
+        with_link_first, without_link, write_link_state, Connection, LinkInput, LinkState,
+        SourcePreview, MAX_LINKS, SCHEMA,
     };
 
     const MB: &str = "69b0805a-0c4b-4047-8bdb-fb55824f0213";
@@ -20652,7 +20832,12 @@ mod release_link_box {
     }
 
     fn st(d: Option<i64>, m: Option<&str>, s: Option<&str>) -> LinkState {
-        LinkState { discogs_id: d, musicbrainz_release_id: m.map(Into::into), source: s.map(Into::into) }
+        LinkState { discogs_id: d, musicbrainz_release_id: m.map(Into::into), source: s.map(Into::into), more_links: Vec::new() }
+    }
+
+    fn more(mut s: LinkState, links: &[&str]) -> LinkState {
+        s.more_links = links.iter().map(|l| l.to_string()).collect();
+        s
     }
 
     #[test]
@@ -20720,39 +20905,150 @@ mod release_link_box {
         );
     }
 
+    const MASTER: &str = "https://www.discogs.com/master/9";
+    const DG: &str = "https://www.discogs.com/release/5";
+    const BC: &str = "https://x.bandcamp.com/album/y";
+    const AP: &str = "https://music.apple.com/album/1";
+
     #[test]
-    fn a_reference_never_replaces_a_real_source() {
-        let master = "https://www.discogs.com/master/9";
-        let dg = "https://www.discogs.com/release/5";
-        let bc = "https://x.bandcamp.com/album/y";
-        let add = |s: &LinkState| super::route_link(s, LinkInput::Reference(master.into()));
-        // Saved when there's nothing there, or only the repeated id. The id stays.
-        assert_eq!(add(&st(None, None, None)), Ok(st(None, None, Some(master))));
-        assert_eq!(add(&st(None, None, Some("  "))), Ok(st(None, None, Some(master))));
-        assert_eq!(add(&st(Some(5), None, Some(dg))), Ok(st(Some(5), None, Some(master))));
-        // Saving it again changes nothing.
-        assert_eq!(add(&st(None, None, Some(master))), Ok(st(None, None, Some(master))));
-        // Any real source is kept, including another master.
-        assert!(add(&st(None, None, Some(bc))).is_err());
-        assert!(add(&st(Some(5), None, Some(bc))).is_err());
-        assert!(add(&st(None, None, Some("https://www.discogs.com/master/10"))).is_err());
-        // A later id keeps the master, and so does clearing that id.
-        let both = route_link(&st(None, None, Some(master)), LinkInput::Discogs(5));
-        assert_eq!(both, st(Some(5), None, Some(master)));
-        assert_eq!(route_link(&both, LinkInput::Clear), st(None, None, Some(master)));
+    fn a_link_is_added_and_never_replaces_one() {
+        // First when there's nothing there, or only the repeated id. The id stays.
+        for input in [LinkInput::Reference(MASTER.into()), LinkInput::Store(MASTER.into())] {
+            let (LinkInput::Reference(u) | LinkInput::Store(u)) = &input else { unreachable!() };
+            let add = |s: LinkState| route_link(&s, LinkInput::Store(u.clone()));
+            assert_eq!(add(st(None, None, None)), st(None, None, Some(MASTER)));
+            assert_eq!(add(st(None, None, Some("  "))), st(None, None, Some(MASTER)));
+            assert_eq!(add(st(Some(5), None, Some(DG))), st(Some(5), None, Some(MASTER)));
+        }
+        // After any real one, in the order added.
+        let two = route_link(&st(None, None, Some(MASTER)), LinkInput::Store(BC.into()));
+        assert_eq!(two, more(st(None, None, Some(MASTER)), &[BC]));
+        let three = route_link(&two, LinkInput::Store(AP.into()));
+        assert_eq!(three, more(st(None, None, Some(MASTER)), &[BC, AP]));
+        // The same link again, first or further on, changes nothing.
+        for again in [MASTER, BC, AP] {
+            assert_eq!(route_link(&three, LinkInput::Store(again.into())), three);
+        }
+        // An id set or cleared later leaves them alone.
+        let with_id = route_link(&three, LinkInput::Discogs(5));
+        assert_eq!(with_id, more(st(Some(5), None, Some(MASTER)), &[BC, AP]));
+        assert_eq!(route_link(&with_id, LinkInput::Clear), three);
     }
 
     #[test]
-    fn removing_a_source_leaves_the_id_link() {
-        let bc = "https://x.bandcamp.com/album/y";
-        let dg = "https://www.discogs.com/release/5";
+    fn a_sixth_link_is_refused() {
+        let mut s = st(None, None, None);
+        for i in 0..MAX_LINKS {
+            s = route_link(&s, LinkInput::Store(format!("https://e.com/{i}")));
+        }
+        assert_eq!(s.links().len(), MAX_LINKS);
+        assert!(super::route_link(&s, LinkInput::Store(BC.into())).is_err());
+        assert_eq!(super::route_link(&s, LinkInput::Store("https://e.com/3".into())), Ok(s.clone()));
+    }
+
+    #[test]
+    fn a_source_that_comes_to_repeat_the_id_gives_way_to_the_next_link() {
+        // Release 5 was a reference; now it is the exact release.
+        let s = more(st(None, None, Some(DG)), &[BC, AP]);
+        assert_eq!(route_link(&s, LinkInput::Discogs(5)), more(st(Some(5), None, Some(BC)), &[AP]));
+    }
+
+    #[test]
+    fn links_are_reordered_and_removed() {
+        let s = more(st(Some(5), None, Some(MASTER)), &[BC, AP]);
+        assert_eq!(with_link_first(&s, AP), more(st(Some(5), None, Some(AP)), &[MASTER, BC]));
+        assert_eq!(with_link_first(&s, MASTER), s);
+        assert_eq!(with_link_first(&s, "https://gone"), s);
+        assert_eq!(without_link(&s, BC), more(st(Some(5), None, Some(MASTER)), &[AP]));
+        assert_eq!(without_link(&s, MASTER), more(st(Some(5), None, Some(BC)), &[AP]));
+        assert_eq!(without_link(&s, "https://gone"), s);
+    }
+
+    #[test]
+    fn a_merge_keeps_both_releases_links() {
+        let bandcamp = st(None, None, Some(BC));
+        let apple = more(st(None, None, Some(AP)), &[BC, MASTER]);
+        assert_eq!(merge_links(&bandcamp, &apple).unwrap(), [BC, AP, MASTER]);
+        // A source that only repeats its release's id isn't a link to keep.
+        assert_eq!(merge_links(&bandcamp, &st(Some(5), None, Some(DG))).unwrap(), [BC]);
+        assert!(merge_links(&st(None, None, None), &st(Some(5), None, Some(DG))).unwrap().is_empty());
+        let many = more(st(None, None, Some("https://a")), &["https://b", "https://c", "https://d"]);
+        assert!(merge_links(&many, &apple).is_err());
+    }
+
+    /// Only the first link is published, so only a change to it (or an id)
+    /// makes a published release need publishing again.
+    #[test]
+    fn a_further_link_leaves_a_published_release_published() {
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch(SCHEMA).unwrap();
+        for col in ["musicbrainz_release_id", "more_links", "publish_state", "last_published_naddr"] {
+            ensure_column(&c, "releases", col, "TEXT").unwrap();
+        }
+        ensure_column(&c, "releases", "last_published_at", "INTEGER").unwrap();
+        c.execute("INSERT INTO releases (id, artist, title, source, publish_state) VALUES (1, 'A', 'T', ?1, 'published')", params![MASTER]).unwrap();
+        let state = || -> String { c.query_row("SELECT publish_state FROM releases", [], |r| r.get(0)).unwrap() };
+        let apply = |f: &dyn Fn(&LinkState) -> LinkState| {
+            let cur = read_link_state(&c, 1).unwrap();
+            let next = f(&cur);
+            write_link_state(&c, 1, &cur, &next).unwrap();
+            assert_eq!(read_link_state(&c, 1).unwrap(), next);
+        };
+        apply(&|s| route_link(s, LinkInput::Store(BC.into())));
+        apply(&|s| route_link(s, LinkInput::Store(AP.into())));
+        apply(&|s| without_link(s, AP));
+        assert_eq!(state(), "published");
+        apply(&|s| with_link_first(s, BC));
+        assert_eq!(state(), "stale");
+    }
+
+    /// NDISC_TEST_DB is a COPY of a catalogue: gives every release a further
+    /// link and takes it away again, and checks nothing published moved.
+    #[test]
+    #[ignore]
+    fn a_copied_catalogue_gains_and_loses_a_link() {
+        let mut c = Connection::open(std::env::var("NDISC_TEST_DB").unwrap()).unwrap();
+        ensure_column(&c, "releases", "more_links", "TEXT").unwrap();
+        let all = |c: &Connection| -> Vec<(i64, Option<String>, Option<String>, Option<String>)> {
+            c.prepare("SELECT id, source, publish_state, last_published_naddr FROM releases ORDER BY id")
+                .unwrap()
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect()
+        };
+        let before = all(&c);
+        let tx = c.transaction().unwrap();
+        let (mut real, mut first) = (0, 0);
+        for (id, ..) in &before {
+            let cur = read_link_state(&tx, *id).unwrap();
+            assert_eq!(cur.clone().settled(), cur);
+            if !cur.has_real_source() {
+                first += 1;
+                continue;
+            }
+            real += 1;
+            let next = route_link(&cur, LinkInput::Store("https://e.com/x".into()));
+            write_link_state(&tx, *id, &cur, &next).unwrap();
+            assert_eq!(read_link_state(&tx, *id).unwrap(), next);
+        }
+        assert_eq!(all(&tx), before);
+        for (id, ..) in &before {
+            let cur = read_link_state(&tx, *id).unwrap();
+            write_link_state(&tx, *id, &cur, &without_link(&cur, "https://e.com/x")).unwrap();
+        }
+        assert_eq!(all(&tx), before);
+        println!("{real} releases with a real link, {first} without one");
+    }
+
+    #[test]
+    fn removing_the_last_link_leaves_the_id_link() {
         let mb = format!("https://musicbrainz.org/release/{MB}");
-        assert_eq!(without_source(&st(None, None, Some(bc))), st(None, None, None));
-        assert_eq!(without_source(&st(Some(5), Some(MB), Some(bc))), st(Some(5), Some(MB), Some(dg)));
-        assert_eq!(without_source(&st(None, Some(MB), Some(bc))), st(None, Some(MB), Some(&mb)));
+        assert_eq!(without_link(&st(None, None, Some(BC)), BC), st(None, None, None));
+        assert_eq!(without_link(&st(Some(5), Some(MB), Some(BC)), BC), st(Some(5), Some(MB), Some(DG)));
+        assert_eq!(without_link(&st(None, Some(MB), Some(BC)), BC), st(None, Some(MB), Some(&mb)));
         // Nothing real to remove.
-        assert_eq!(without_source(&st(Some(5), None, Some(dg))), st(Some(5), None, Some(dg)));
-        assert_eq!(without_source(&st(None, None, None)), st(None, None, None));
+        assert_eq!(without_link(&st(Some(5), None, Some(DG)), DG), st(Some(5), None, Some(DG)));
     }
 
     #[test]
@@ -20769,16 +21065,16 @@ mod release_link_box {
             Some(SourcePreview {
                 url: "https://tidal.com/album/1".into(),
                 site: "Tidal".into(),
-                replaces: None,
+                position: 1,
                 unchanged: false,
             })
         );
         let over = preview(&st(None, None, Some(bc)), "https://tidal.com/album/1").unwrap();
-        assert_eq!(over.replaces.as_deref(), Some(bc));
+        assert_eq!((over.position, over.unchanged), (2, false));
         let same = preview(&st(None, None, Some(bc)), bc).unwrap();
-        assert!(same.unchanged && same.replaces.is_none());
+        assert!(same.unchanged && same.position == 1);
         // A refusal comes before anything is saved.
-        assert!(preview_link(&st(None, None, Some(bc)), "https://www.discogs.com/master/9").is_err());
+        assert!(preview_link(&st(None, None, Some(bc)), "https://www.discogs.com/artist/9").is_err());
         // What the preview shows is what gets saved, and saving it again is a no-op.
         for v in ["https://example.com/p?id=1&gclid=2", "https://example.com/p?q=a%20b", "https://www.discogs.com/fr/master/9-x"] {
             let url = preview(&st(None, None, None), v).unwrap().url;

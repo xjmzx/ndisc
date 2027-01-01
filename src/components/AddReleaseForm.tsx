@@ -152,7 +152,7 @@ export function AddReleaseForm({
       if (preview) {
         setChecked({ link: linkText, preview, error: null });
         setSaving(false);
-        setNote({ tone: "warn", text: "Check the source link, then press Save release again" });
+        setNote({ tone: "warn", text: "Check the link, then press Save release again" });
         return;
       }
     }

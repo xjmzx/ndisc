@@ -391,6 +391,12 @@ export function sourceRepeatsId(r: Release): boolean {
   return !!mb && mb[1].toLowerCase() === r.musicbrainzReleaseId;
 }
 
+// Every real link, in order. Mirrors `LinkState::links` in the backend.
+export function releaseLinks(r: Release): string[] {
+  const first = r.source?.trim() && !sourceRepeatsId(r) ? [r.source] : [];
+  return [...first, ...(r.moreLinks ?? [])];
+}
+
 export function isHttpUrl(s: string | null | undefined): boolean {
   return !!s && (s.startsWith("http://") || s.startsWith("https://"));
 }

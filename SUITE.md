@@ -192,6 +192,8 @@ there is nothing that would tell you if they stopped agreeing.
 nsmpl too), and a root can name a `collection` and a `category` for what it
 discovers. That is how a folder of mixes is catalogued but kept local: its
 releases land in a locked collection. See `docs/library-roots-design-2026-12-08.md`.
+A root can also name the source of what it finds, `"acquired": "Apple Music"`
+(ndisc 0.26.0). Other apps ignore the key.
 
 ntree (unreleased after 0.4.9) reads the same file: it offers each source root
 with the clip tree that mirrors it (`type: "output"`, `mirrorOf`), keeps a saved

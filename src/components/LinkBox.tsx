@@ -6,28 +6,29 @@ export const LINK_PLACEHOLDER = "discogs · mb · page";
 export const LINK_HELP =
   "A Discogs or MusicBrainz release link sets the ID. A Discogs master, a " +
   "MusicBrainz release group, or the release's page on Bandcamp, Apple Music, " +
-  "Spotify or any other https site is saved as the source. Sources are published.";
+  "Spotify or any other https site is added to its links, up to five. Only the " +
+  "first link is published.";
 
-// What saving a source link would do. The address is shown in full, because
-// it's exactly what gets published.
+// What saving a link would do. The address is shown in full, because it's
+// exactly what gets saved, and published when it's the first.
 export function SourcePreviewText({ preview }: { preview: SourcePreview }) {
   return (
     <div className="min-w-0 text-xs space-y-0.5">
       <div className="text-fg/90 break-all select-text">
-        <span className="text-muted">source · {preview.site} · </span>
+        <span className="text-muted">link · {preview.site} · </span>
         {preview.url}
       </div>
-      {preview.replaces && (
-        <div className="text-warn break-all select-text">
-          replaces {preview.replaces}
-        </div>
-      )}
+      <div className="text-fg/80">
+        {preview.position === 1
+          ? "The first link, so it will be published."
+          : `Added as link ${preview.position}. Only the first link is published.`}
+      </div>
     </div>
   );
 }
 
-// The release card's link box. An ID saves straight away. A source is
-// published, so its cleaned link is shown first and saved only on Save.
+// The release card's link box. An ID saves straight away. Any other link may be
+// published, so its cleaned form is shown first and saved only on Save.
 // Mount it with the release's id as its key: a link waiting to be saved must
 // never carry over to the next release.
 export function LinkBox({
@@ -141,7 +142,7 @@ export function LinkBox({
         // Its own line under the row of fields.
         <div
           role="group"
-          aria-label="check the source"
+          aria-label="check the link"
           className="order-last basis-full flex items-start gap-2 rounded bg-surface/40 px-2 py-1.5"
         >
           <div className="flex-1 min-w-0">
@@ -160,7 +161,7 @@ export function LinkBox({
             className="shrink-0 rounded px-2 py-0.5 text-xs bg-accent/15 text-accent
                        hover:bg-accent/25 transition-colors disabled:opacity-50"
           >
-            save source
+            add link
           </button>
           <button
             type="button"

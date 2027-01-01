@@ -2,6 +2,7 @@ import { useState } from "react";
 import { ArrowRight, Combine, Loader2 } from "lucide-react";
 import { cn } from "../lib/cn";
 import { SUBTLE_BUTTON_CLS } from "../lib/buttonStyles";
+import { releaseLinks } from "../lib/source";
 import { mergeReleases, type MergeSummary, type Release } from "../lib/tauri";
 
 // A release has a live event (so merging it as the loser means a retraction)
@@ -30,7 +31,6 @@ const FOLD_FIELDS: FoldField[] = [
   { key: "source_label", label: "acquisition source", present: (r) => !!r.sourceLabel, wire: false },
   { key: "cover_art_path", label: "local cover", present: (r) => !!r.coverArtPath, wire: false },
   { key: "track_count", label: "track count", present: (r) => r.trackCount != null, wire: false },
-  { key: "source", label: "source URL", present: (r) => !!r.source, wire: true },
   { key: "image", label: "cover image", present: (r) => !!r.coverArtUrl, wire: true },
   { key: "discogs", label: "Discogs id", present: (r) => r.discogsId != null, wire: true },
   { key: "year", label: "year", present: (r) => r.year != null, wire: true },
@@ -86,8 +86,16 @@ export function MergeConfirm({
   const absorbed = FOLD_FIELDS.filter(
     (f) => !f.present(survivor) && f.present(loser),
   );
+  // Links combine: the survivor's first, then those only the other has. The
+  // first link is the published one, so the event changes only when that does.
+  const kept = releaseLinks(survivor);
+  const newLinks = releaseLinks(loser).filter((l) => !kept.includes(l));
+  const sourceAfter =
+    kept[0] ?? newLinks[0] ?? survivor.source ?? loser.source ?? null;
   const survivorWillStale =
-    survivor.publishState === "published" && absorbed.some((f) => f.wire);
+    survivor.publishState === "published" &&
+    (absorbed.some((f) => f.wire) ||
+      sourceAfter !== (survivor.source ?? null));
   const loserRetract = hasLiveEvent(loser);
 
   async function confirm() {
@@ -115,8 +123,16 @@ export function MergeConfirm({
 
       <div className="mt-3">
         <div className="text-muted mb-1">Survivor absorbs:</div>
-        {absorbed.length ? (
+        {absorbed.length || newLinks.length ? (
           <div className="flex flex-wrap gap-1">
+            {newLinks.map((l) => (
+              <span
+                key={l}
+                className="px-1.5 py-0.5 rounded bg-surface/70 text-fg/85 break-all"
+              >
+                link · {l}
+              </span>
+            ))}
             {absorbed.map((f) => (
               <span
                 key={f.key}

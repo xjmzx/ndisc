@@ -248,7 +248,18 @@ So the rule worth writing down: **`discogs_id` asserts this exact record;
   link never replaces a store link, and Refresh fills `source` from the file
   tags only when it's empty. Only a store link always replaces what's there.
 
-### Decided: one ID, several sources (the user, 2026-12-01; not built)
+### Decided: one ID, several sources (the user, 2026-12-01; stage 1 built 2027-01-01)
+
+**Built, in ndisc only:** up to five links per release, added, reordered and
+removed on the card, and combined by a merge. They're in a JSON column,
+`releases.more_links`, after `source`, rather than the table suggested below: one
+row stays one row for restore and merge, as with `source_labels`. A merge that
+would pass five is refused and changes nothing, instead of asking which to keep.
+
+**Not built:** publishing the further links (*The contract* and *The readers*
+below), and saving a Discogs *release* link as a reference only. Until the
+first is done, only the first link goes out, and adding a further one doesn't
+mark a release stale. Once it is, releases with further links need republishing.
 
 **An ID is an ID; sources are sources, plural.**
 
