@@ -255,7 +255,7 @@ function CompareCard({
   return (
     <div
       className={cn(
-        "shrink-0 w-52 rounded border p-2 text-[11px]",
+        "flex-1 min-w-52 rounded border p-2 text-[11px]",
         selectable && "cursor-pointer",
         selected ? "border-mauve bg-mauve/10" : "border-surface/60 bg-panel",
       )}
@@ -322,18 +322,34 @@ function CompareCard({
         <Row k="label" v={r.label ?? "—"} />
         <Row k="catalog" v={r.catalogNumber ?? "—"} />
         <Row k="discogs" v={r.discogsId != null ? String(r.discogsId) : "—"} />
-        <Row k="folder" v={r.filePath ?? "—"} mono />
+        {/* In full: two copies often differ only in the folder. */}
+        <Row k="folder" v={r.filePath ?? "—"} mono full />
       </dl>
     </div>
   );
 }
 
-function Row({ k, v, mono }: { k: string; v: string; mono?: boolean }) {
+function Row({
+  k,
+  v,
+  mono,
+  full,
+}: {
+  k: string;
+  v: string;
+  mono?: boolean;
+  /** Wrap instead of cutting the value off. */
+  full?: boolean;
+}) {
   return (
     <div className="flex gap-2">
       <dt className="w-14 shrink-0 text-muted/60">{k}</dt>
       <dd
-        className={cn("flex-1 min-w-0 truncate text-fg/75", mono && "font-mono")}
+        className={cn(
+          "flex-1 min-w-0 text-fg/75",
+          full ? "[overflow-wrap:anywhere] select-text" : "truncate",
+          mono && "font-mono",
+        )}
         title={v}
       >
         {v}

@@ -226,6 +226,11 @@ function MergeCard({
           .filter(Boolean)
           .join(" · ")}
       </div>
+      {r.filePath && (
+        <div className="mt-1 font-mono text-[10px] text-muted [overflow-wrap:anywhere] select-text">
+          {r.filePath}
+        </div>
+      )}
     </div>
   );
 }

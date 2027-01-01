@@ -6410,17 +6410,8 @@ fn inspect_release_path(
         notes.push("no audio or video files directly in this folder".into());
     }
     let conn = open(&app)?;
-    let claimed: Option<(i64, String, String)> = conn
-        .query_row(
-            "SELECT id, artist, title FROM releases WHERE file_path = ?1 LIMIT 1",
-            params![trimmed],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )
-        .ok();
-    if let Some((id, artist, title)) = claimed {
-        if Some(id) != release_id {
-            notes.push(format!("already linked to \"{artist} — {title}\""));
-        }
+    if let Some(u) = folder_users(&conn, &p, release_id)?.iter().find(|u| u.same) {
+        notes.push(format!("already linked to \"{} — {}\"", u.artist, u.title));
     }
     Ok(notes)
 }
@@ -6595,6 +6586,7 @@ fn assign_release_folders(app: tauri::AppHandle, apply: bool) -> Result<FolderAs
         items: Vec::new(),
         done: 0,
     };
+    let known = KnownFolders::load(&conn)?;
     let mut planned: HashSet<PathBuf> = HashSet::new();
     for (id, artist, title, medium) in rows {
         let a = safe_folder_name(&artist);
@@ -6604,16 +6596,7 @@ fn assign_release_folders(app: tauri::AppHandle, apply: bool) -> Result<FolderAs
         let action = if !planned.insert(folder.clone()) {
             "taken".to_string() // two releases without folders want one name
         } else if folder.exists() {
-            let owned: bool = conn
-                .query_row(
-                    "SELECT 1 FROM releases WHERE file_path = ?1 LIMIT 1",
-                    params![folder_str],
-                    |_| Ok(true),
-                )
-                .optional()
-                .map_err(|e| e.to_string())?
-                .unwrap_or(false);
-            if owned { "taken".into() } else { "link".into() }
+            if known.used.contains(&folder_key(&folder)) { "taken".into() } else { "link".into() }
         } else {
             "create".into()
         };
@@ -10246,6 +10229,39 @@ fn audit_release_folder(app: tauri::AppHandle, release_id: i64) -> Result<Folder
     Ok(out)
 }
 
+/// What a folder is compared by: the real folder on disk, not how its path is
+/// written. macOS opens one folder by several spellings (an accent composed or
+/// decomposed, another case), and an Apple Music export and a folder scan
+/// write them differently. A folder that isn't there is compared as written.
+fn folder_key(path: &Path) -> PathBuf {
+    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// The folders a scan leaves alone.
+struct KnownFolders {
+    /// A release's own folder.
+    used: HashSet<PathBuf>,
+    /// Taken out of the catalogue on purpose (`merged_paths`).
+    ignored: HashSet<PathBuf>,
+}
+
+impl KnownFolders {
+    fn load(conn: &Connection) -> Result<Self, String> {
+        let keys = |sql: &str| -> Result<HashSet<PathBuf>, String> {
+            conn.prepare(sql)
+                .map_err(|e| e.to_string())?
+                .query_map([], |r| r.get::<_, String>(0))
+                .map_err(|e| e.to_string())?
+                .map(|p| p.map(|p| folder_key(Path::new(&p))).map_err(|e| e.to_string()))
+                .collect()
+        };
+        Ok(Self {
+            used: keys("SELECT file_path FROM releases WHERE file_path IS NOT NULL AND TRIM(file_path) <> ''")?,
+            ignored: keys("SELECT path FROM merged_paths")?,
+        })
+    }
+}
+
 /// Another release that uses a folder, or one inside it.
 #[derive(Debug, Serialize, Clone, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -10262,8 +10278,7 @@ pub struct FolderUser {
 /// then the folder isn't any single entry's to trash or ignore. Real paths are
 /// compared, so a symlink or a trailing slash doesn't hide a match.
 fn folder_users(conn: &Connection, dir: &Path, except: Option<i64>) -> Result<Vec<FolderUser>, String> {
-    let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
-    let dir = real(dir);
+    let dir = folder_key(dir);
     let mut stmt = conn
         .prepare(
             "SELECT id, artist, title, file_path FROM releases
@@ -10281,7 +10296,7 @@ fn folder_users(conn: &Connection, dir: &Path, except: Option<i64>) -> Result<Ve
         .into_iter()
         .filter(|(id, ..)| Some(*id) != except)
         .filter_map(|(id, artist, title, path)| {
-            let p = real(Path::new(path.trim()));
+            let p = folder_key(Path::new(path.trim()));
             p.starts_with(&dir).then(|| FolderUser { id, artist, title, same: p == dir })
         })
         .collect())
@@ -10877,7 +10892,9 @@ async fn merge_releases(
     // own), so import skips it instead of re-importing the duplicate. The files
     // are untouched — trashed=0; this only says "not its own release".
     if let Some(d) = loser_dir.as_deref().map(str::trim).filter(|d| !d.is_empty()) {
-        if Some(d) != file_path.as_deref() {
+        // One folder written two ways is still the survivor's own.
+        let own = file_path.as_deref().map(|p| folder_key(Path::new(p.trim())));
+        if own != Some(folder_key(Path::new(d))) {
             tx.execute(
                 "INSERT OR REPLACE INTO merged_paths (path, survivor_id, trashed)
                  VALUES (?1, ?2, 0)",
@@ -15104,6 +15121,7 @@ fn import_directory_blocking(app: tauri::AppHandle, root: String) -> Result<Impo
 
     let mut conn = open(&app)?;
     let tx = conn.transaction().map_err(|e| e.to_string())?;
+    let known = KnownFolders::load(&tx)?;
 
     for (i, (dir, FoundMedia { audio: files, video })) in by_dir.into_iter().enumerate() {
         let dir_str = dir.to_string_lossy().into_owned();
@@ -15117,14 +15135,8 @@ fn import_directory_blocking(app: tauri::AppHandle, root: String) -> Result<Impo
             },
         );
 
-        let exists: bool = tx
-            .query_row(
-                "SELECT 1 FROM releases WHERE file_path = ?1 LIMIT 1",
-                params![dir_str],
-                |_| Ok(true),
-            )
-            .unwrap_or(false);
-        if exists {
+        let key = folder_key(&dir);
+        if known.used.contains(&key) {
             summary.skipped += 1;
             continue;
         }
@@ -15133,14 +15145,7 @@ fn import_directory_blocking(app: tauri::AppHandle, root: String) -> Result<Impo
         // may still be on disk (trashing is the user's call, and they may have
         // restored it from Trash), but they have already said it isn't wanted
         // as its own release.
-        let resolved: bool = tx
-            .query_row(
-                "SELECT 1 FROM merged_paths WHERE path = ?1 LIMIT 1",
-                params![dir_str],
-                |_| Ok(true),
-            )
-            .unwrap_or(false);
-        if resolved {
+        if known.ignored.contains(&key) {
             summary.ignored += 1;
             continue;
         }
@@ -16126,12 +16131,12 @@ fn plan_apple(conn: &Connection, albums: &[apple_import::AppleAlbum]) -> Result<
         .map_err(|e| e.to_string())?;
     let words = |s: &str| s.to_lowercase().split_whitespace().collect::<Vec<_>>().join(" ");
     let spelled = |artist: &str, title: &str| (words(artist), words(title));
-    let mut by_path: HashMap<&str, &CatalogueMatch> = HashMap::new();
+    let mut by_path: HashMap<PathBuf, &CatalogueMatch> = HashMap::new();
     let mut by_key: HashMap<String, Vec<&CatalogueMatch>> = HashMap::new();
     let mut by_id: HashMap<i64, &CatalogueMatch> = HashMap::new();
     for (m, path) in &all {
         if !path.trim().is_empty() {
-            by_path.entry(path).or_insert(m);
+            by_path.entry(folder_key(Path::new(path))).or_insert(m);
         }
         by_key.entry(apple_import::match_key(&m.artist, &m.title)).or_default().push(m);
         by_id.insert(m.id, m);
@@ -16140,8 +16145,8 @@ fn plan_apple(conn: &Connection, albums: &[apple_import::AppleAlbum]) -> Result<
     // the XML: the user has already said it isn't wanted as its own release.
     // The release it was merged into is the album, if there is one.
     let mut stmt = conn.prepare("SELECT path, survivor_id FROM merged_paths").map_err(|e| e.to_string())?;
-    let merged: HashMap<String, Option<i64>> = stmt
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+    let merged: HashMap<PathBuf, Option<i64>> = stmt
+        .query_map([], |r| Ok((folder_key(Path::new(&r.get::<_, String>(0)?)), r.get(1)?)))
         .map_err(|e| e.to_string())?
         .collect::<rusqlite::Result<_>>()
         .map_err(|e| e.to_string())?;
@@ -16155,19 +16160,19 @@ fn plan_apple(conn: &Connection, albums: &[apple_import::AppleAlbum]) -> Result<
     //
     // Complete albums claim first, so "full albums only" never loses one to a
     // partial album it leaves out.
-    let mut folders: HashSet<&str> = HashSet::new();
+    let mut folders: HashSet<PathBuf> = HashSet::new();
     let mut keys: HashSet<String> = HashSet::new();
     let mut plan: Vec<Option<(&'static str, Option<&CatalogueMatch>)>> = vec![None; albums.len()];
     for full in [true, false] {
         for (i, a) in albums.iter().enumerate().filter(|(_, a)| a.full == full) {
             let key = apple_import::match_key(&a.artist, &a.title);
             plan[i] = Some((|| {
-                if let Some(dir) = a.dir.as_deref() {
-                    if let Some(survivor) = merged.get(dir) {
+                if let Some(dir) = a.dir.as_deref().map(|d| folder_key(Path::new(d))) {
+                    if let Some(survivor) = merged.get(&dir) {
                         let m = survivor.and_then(|id| by_id.get(&id)).copied();
                         return (if m.is_some() { "have" } else { "removed" }, m);
                     }
-                    if let Some(m) = by_path.get(dir) {
+                    if let Some(m) = by_path.get(&dir) {
                         return ("have", Some(*m));
                     }
                     if !folders.insert(dir) {
@@ -16466,6 +16471,31 @@ mod apple_import_identity {
         );
         assert_eq!((out.imported, out.skipped), (1, 1));
         assert!(paths(&c).contains(&"/m/X/Album - EP".to_string()));
+    }
+
+    /// The export's spelling of a folder is not the scan's.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_album_is_found_by_its_folder_however_the_path_is_written() {
+        let d = std::env::temp_dir().join(format!("ndisc-apple-key-{}", std::process::id()));
+        for f in ["Bj\u{f6}rk/Volta", "Bj\u{f6}rk/Merged"] {
+            std::fs::create_dir_all(d.join(f)).unwrap();
+        }
+        let at = |p: &str| d.join(p).to_str().unwrap().to_string();
+        let c = db();
+        c.execute(
+            "INSERT INTO releases (id, artist, title, file_path) VALUES (1, 'Tagged Otherwise', 'V', ?1)",
+            params![at("Bj\u{f6}rk/Volta")],
+        )
+        .unwrap();
+        c.execute("INSERT INTO merged_paths (path) VALUES (?1)", params![at("Bj\u{f6}rk/Merged")]).unwrap();
+        let albums = [
+            album("Bj\u{f6}rk", "Volta", Some(&at("Bjo\u{308}rk/Volta"))),
+            album("Bj\u{f6}rk", "Merged", Some(&at("Bjo\u{308}rk/Merged"))),
+        ];
+        let plan = plan_apple(&c, &albums).unwrap();
+        assert_eq!(plan.iter().map(|p| p.status).collect::<Vec<_>>(), ["have", "removed"]);
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     fn filed(c: &Connection) -> Vec<i64> {
@@ -20753,6 +20783,99 @@ mod release_link_box {
         for v in ["https://example.com/p?id=1&gclid=2", "https://example.com/p?q=a%20b", "https://www.discogs.com/fr/master/9-x"] {
             let url = preview(&st(None, None, None), v).unwrap().url;
             assert!(preview(&st(None, None, Some(&url)), &url).unwrap().unchanged, "{url}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod folder_key_tests {
+    use super::*;
+
+    const NFC: &str = "Bj\u{f6}rk";
+    const NFD: &str = "Bjo\u{308}rk";
+
+    fn temp(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("ndisc-key-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn known(used: &[&Path], ignored: &[&Path]) -> KnownFolders {
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch(SCHEMA).unwrap();
+        for p in used {
+            c.execute("INSERT INTO releases (artist, title, file_path) VALUES ('A', 'T', ?1)", params![p.to_str()])
+                .unwrap();
+        }
+        for p in ignored {
+            c.execute("INSERT INTO merged_paths (path) VALUES (?1)", params![p.to_str()]).unwrap();
+        }
+        KnownFolders::load(&c).unwrap()
+    }
+
+    /// The Mac's 52 duplicates of 2026-12-30: an Apple Music export wrote the
+    /// path one way, the scan found it another, and each folder came in twice.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_accent_or_a_case_written_another_way_is_the_same_folder() {
+        let d = temp("spelling");
+        std::fs::create_dir_all(d.join(NFC).join("Volta")).unwrap();
+        std::fs::create_dir_all(d.join("NISENNENMONDAI")).unwrap();
+        let k = known(&[&d.join(NFD).join("Volta")], &[&d.join("Nisennenmondai")]);
+        assert!(k.used.contains(&folder_key(&d.join(NFC).join("Volta"))));
+        assert!(k.ignored.contains(&folder_key(&d.join("NISENNENMONDAI"))));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Elsewhere the two spellings can be two folders, and both are releases.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn two_real_folders_stay_two() {
+        let d = temp("two");
+        std::fs::create_dir_all(d.join(NFC)).unwrap();
+        std::fs::create_dir_all(d.join(NFD)).unwrap();
+        let k = known(&[&d.join(NFD)], &[]);
+        assert!(!k.used.contains(&folder_key(&d.join(NFC))));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_folder_that_is_not_there_is_compared_as_written() {
+        let d = temp("gone");
+        let k = known(&[&d.join("A/Gone")], &[&d.join("A/Merged")]);
+        assert!(k.used.contains(&folder_key(&d.join("A/Gone"))));
+        assert!(k.ignored.contains(&folder_key(&d.join("A/Merged"))));
+        assert!(!k.used.contains(&folder_key(&d.join("A/Other"))));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// NDISC_TEST_DB is a COPY of a catalogue: scans each library root the way
+    /// a rescan does and prints what it would add, by the old rule and the new.
+    #[test]
+    #[ignore]
+    fn what_a_rescan_would_add_to_a_copied_catalogue() {
+        let c = Connection::open(std::env::var("NDISC_TEST_DB").unwrap()).unwrap();
+        let k = KnownFolders::load(&c).unwrap();
+        let text: HashSet<String> = c
+            .prepare("SELECT file_path FROM releases WHERE file_path IS NOT NULL UNION SELECT path FROM merged_paths")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        let roots: Vec<PathBuf> = std::env::var("NDISC_ROOTS").unwrap().split(':').map(PathBuf::from).collect();
+        for root in &roots {
+            let found = discover_releases(root, &roots);
+            let old = found.keys().filter(|d| !text.contains(d.to_string_lossy().as_ref())).count();
+            let new: Vec<_> = found
+                .keys()
+                .filter(|d| {
+                    let key = folder_key(d);
+                    !k.used.contains(&key) && !k.ignored.contains(&key)
+                })
+                .collect();
+            println!("{}: {} folders, old rule adds {old}, new rule adds {}: {new:?}", root.display(), found.len(), new.len());
         }
     }
 }

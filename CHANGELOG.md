@@ -23,6 +23,21 @@ wave; an app-only change bumps ndisc alone. See
 
 ## Unreleased
 
+## 0.25.1 — 2027-01-01
+
+### Fixed
+- **A scan no longer adds an album a second time when its folder name has an
+  accent.** macOS opens one folder by several spellings of its name, and an Apple
+  Music export and a folder scan write accents, and sometimes capitals,
+  differently. Folders were compared as text, so a scan after an import added
+  those albums again. The scan, the Apple Music import, the check that gives
+  releases folders, and the "already linked" note now compare the folder itself.
+  Duplicates already made are still there: merge them in Duplicate review.
+- Merging two entries for one folder no longer lists that folder as ignored.
+- **Duplicate review shows each folder in full.** It was cut off after a few
+  characters, which hid the one thing two copies often differ in. The merge and
+  *remove a copy* panels show it too.
+
 ## 0.25.0 — 2027-01-01
 
 ### Added

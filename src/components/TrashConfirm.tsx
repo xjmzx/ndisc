@@ -138,7 +138,7 @@ export function TrashConfirm({
                   <span className="ml-1 text-nostr">· published</span>
                 )}
               </div>
-              <div className="text-[10px] text-muted truncate" title={f?.dir}>
+              <div className="text-[10px] text-muted [overflow-wrap:anywhere]">
                 {f?.dir || "(no folder)"}
               </div>
               <div className="mt-1 text-[10px] text-fg/70">
