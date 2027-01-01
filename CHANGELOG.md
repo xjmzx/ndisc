@@ -23,6 +23,21 @@ wave; an app-only change bumps ndisc alone. See
 
 ## Unreleased
 
+## 0.27.0 — 2027-01-01
+
+### Added
+- **`catalogue.json` can be understood on another device.** Until now it found
+  albums only by their full path on this computer. Each release now also says
+  which named library folder it is in and where inside it, and its year.
+- **It says whose discography it is, and how recent.** The identity is made once
+  and kept in the database, so a copied database is still the same discography.
+  Its date moves only when the contents change. Starting ndisc on a backup
+  doesn't make the backup look newer.
+
+Nothing is taken out, so nplay, ntree and nsmpl read the file as before. None of
+them uses the new parts yet. Nothing here is published. This is step 1 of the
+device sync plan in nref.
+
 ## 0.26.0 — 2027-01-01
 
 ### Added

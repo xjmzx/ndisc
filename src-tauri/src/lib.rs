@@ -171,6 +171,16 @@ CREATE TABLE IF NOT EXISTS label_store (
     imported    INTEGER NOT NULL,
     at          INTEGER NOT NULL DEFAULT (strftime('%s','now'))
 );
+-- Which discography this is, for the copies of it that other devices hold
+-- (`discography_mark`). One row, made once: a copied database keeps it, so the
+-- copy is the same discography. `content` is a checksum of what catalogue.json
+-- last said, and `changed_at` is when that last became different.
+CREATE TABLE IF NOT EXISTS discography (
+    id          INTEGER PRIMARY KEY CHECK (id = 1),
+    uid         TEXT    NOT NULL,
+    content     TEXT    NOT NULL DEFAULT '',
+    changed_at  INTEGER NOT NULL DEFAULT 0
+);
 -- Collections: named sets of releases the user curates, opened as a scope
 -- (docs/collections-design-2026-11-27.md § 3). A release may be in several,
 -- or in none — unfiled is a real and permanently valid state, and no default
@@ -6044,8 +6054,19 @@ pub struct CatalogueRelease {
     pub id: i64,
     pub artist: String,
     pub title: String,
-    /// Absolute path of the release folder on disk — the join key for consumers.
+    /// Absolute path of the release folder on disk — the join key for consumers
+    /// on this machine. It means nothing on another: see `root` and `relpath`.
     pub dir: String,
+    /// The named library folder holding it, a key of the manifest's `roots`,
+    /// and the folder inside that, with `/` between its parts on every system.
+    /// Another device finds the release by these, under its own idea of where
+    /// `root` is. Both omitted for a folder outside every library folder.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub root: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub relpath: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub year: Option<i64>,
     pub label: Option<String>,
     pub catalog: Option<String>,
     /// In a locked collection: ndisc refuses to publish it, and suite apps
@@ -6070,11 +6091,24 @@ pub struct CatalogueCollection {
     pub color: Option<String>,
 }
 
+/// Whose catalogue a file is, and how recent. `id` is the same in every copy of
+/// one discography and different in any other; release and collection ids mean
+/// something only together with it. Of two files with the same `id`, the larger
+/// `changedAt` is the newer. `generatedAt` can't say that: it moves every time
+/// the file is written, as when ndisc merely starts on a backup.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscographyMark {
+    pub id: String,
+    pub changed_at: i64,
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CatalogueManifest {
     pub version: u32,
     pub generated_at: i64,
+    pub discography: DiscographyMark,
     pub library_root: Option<String>,
     /// Every library root by name (roots.json name, or `music`) → path. The
     /// primary is also `libraryRoot`, kept for older readers.
@@ -6159,6 +6193,57 @@ fn write_cover_marks(mut marks: Vec<CoverMark>) -> Result<bool, String> {
     Ok(true)
 }
 
+/// `dir` as the named folder it is in and the path inside that, or None outside
+/// every one. The path is as written, with `/` between its parts.
+fn place_in_roots(roots: &[LibraryRoot], dir: &str) -> Option<(String, String)> {
+    let root = root_for_path(roots, dir)?;
+    let inside = Path::new(dir).strip_prefix(Path::new(root.path.trim())).ok()?;
+    let parts: Vec<_> = inside.components().map(|c| c.as_os_str().to_string_lossy()).collect();
+    Some((root.name.clone(), parts.join("/")))
+}
+
+/// The discography's own mark (see `DiscographyMark`), with its date moved to
+/// `now` if what the catalogue says has changed since the last time. Where the
+/// library is on this machine isn't part of that: a copy on another computer
+/// says the same thing.
+fn discography_mark(
+    conn: &Connection,
+    collections: &[CatalogueCollection],
+    releases: &[CatalogueRelease],
+    now: i64,
+) -> Result<DiscographyMark, String> {
+    let said: Vec<_> = releases
+        .iter()
+        .map(|r| {
+            let place = match (&r.root, &r.relpath) {
+                (Some(root), Some(rel)) => (root.as_str(), rel.as_str()),
+                _ => ("", r.dir.as_str()),
+            };
+            let about = (&r.artist, &r.title, r.year, &r.label, &r.catalog);
+            (r.id, about, place, r.locked, &r.collections)
+        })
+        .collect();
+    let content = blossom::sha256_hex(
+        &serde_json::to_vec(&(collections, said)).map_err(|e| e.to_string())?,
+    );
+    conn.execute(
+        "INSERT OR IGNORE INTO discography (id, uid) VALUES (1, lower(hex(randomblob(16))))",
+        [],
+    )
+    .map_err(|e| e.to_string())?;
+    // Later than the last date even if the clock was put back.
+    conn.execute(
+        "UPDATE discography SET content = ?1, changed_at = MAX(?2, changed_at + 1)
+          WHERE id = 1 AND content <> ?1",
+        params![content, now],
+    )
+    .map_err(|e| e.to_string())?;
+    conn.query_row("SELECT uid, changed_at FROM discography WHERE id = 1", [], |r| {
+        Ok(DiscographyMark { id: r.get(0)?, changed_at: r.get(1)? })
+    })
+    .map_err(|e| e.to_string())
+}
+
 /// Write `catalogue.json` beside `published.json`. Every release that has a
 /// folder on disk (the join key); label/catalog are null when unset.
 fn write_catalogue_manifest(
@@ -6171,10 +6256,11 @@ fn write_catalogue_manifest(
         .prepare(
             "SELECT id, artist, title, file_path,
                     NULLIF(TRIM(COALESCE(label,'')),''),
-                    NULLIF(TRIM(COALESCE(catalog_number,'')),'')
+                    NULLIF(TRIM(COALESCE(catalog_number,'')),''),
+                    CASE WHEN typeof(year) = 'integer' THEN year END
                FROM releases
               WHERE file_path IS NOT NULL AND TRIM(file_path) <> ''
-              ORDER BY artist, title",
+              ORDER BY artist, title, id",
         )
         .map_err(|e| e.to_string())?;
     let locked: HashSet<i64> = publish_locks(conn, None)?
@@ -6199,11 +6285,16 @@ fn write_catalogue_manifest(
     let rows = stmt
         .query_map([], |r| {
             let id: i64 = r.get(0)?;
+            let dir: String = r.get(3)?;
+            let (root, relpath) = place_in_roots(roots, &dir).unzip();
             Ok(CatalogueRelease {
                 id,
                 artist: r.get(1)?,
                 title: r.get(2)?,
-                dir: r.get(3)?,
+                dir,
+                root,
+                relpath,
+                year: r.get(6)?,
                 label: r.get(4)?,
                 catalog: r.get(5)?,
                 locked: locked.contains(&id),
@@ -6215,24 +6306,28 @@ fn write_catalogue_manifest(
     for row in rows {
         releases.push(row.map_err(|e| e.to_string())?);
     }
+    let collections: Vec<CatalogueCollection> = collections
+        .into_iter()
+        .map(|c| CatalogueCollection { id: c.id, name: c.name, color: c.color })
+        .collect();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
     let manifest = CatalogueManifest {
         // 2: releases carry `locked`. A reader must not take a missing flag in
         // a version-1 file to mean "not locked". `collections` came later and
-        // is additive: its presence is the test for it.
+        // is additive: its presence is the test for it. So are `discography`,
+        // and a release's `root`, `relpath` and `year`.
         version: 2,
-        generated_at: std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs() as i64)
-            .unwrap_or(0),
+        generated_at: now,
+        discography: discography_mark(conn, &collections, &releases, now)?,
         library_root,
         roots: roots
             .iter()
             .map(|r| (r.name.clone(), r.path.clone()))
             .collect(),
-        collections: collections
-            .into_iter()
-            .map(|c| CatalogueCollection { id: c.id, name: c.name, color: c.color })
-            .collect(),
+        collections,
         releases,
     };
     let path = dir.join("catalogue.json");
@@ -19960,6 +20055,138 @@ mod library_roots_tests {
         assert_eq!(by_title("Mix")["locked"], serde_json::json!(true));
         assert!(by_title("Album").get("locked").is_none(), "false is omitted");
         assert_eq!(v["roots"]["music_mixes"], "/data/music_mixes");
+    }
+
+    fn written(c: &Connection, name: &str, roots: &[LibraryRoot]) -> serde_json::Value {
+        let dir = std::env::temp_dir().join(format!("ndisc-cat-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        write_catalogue_manifest(c, &dir, None, roots).unwrap();
+        let text = std::fs::read_to_string(dir.join("catalogue.json")).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        serde_json::from_str(&text).unwrap()
+    }
+
+    fn two_releases(music: &str, mixes: &str) -> (Connection, Vec<LibraryRoot>) {
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch(SCHEMA).unwrap();
+        for (t, y, fp) in [
+            ("Album", Some(1999), format!("{music}/A/Ålbum (1999)")),
+            ("Mix", None, format!("{mixes}/A/Mix")),
+        ] {
+            c.execute(
+                "INSERT INTO releases (artist, title, year, file_path) VALUES ('A', ?1, ?2, ?3)",
+                params![t, y, fp],
+            )
+            .unwrap();
+        }
+        let root = |name: &str, path: &str| LibraryRoot {
+            name: name.into(),
+            path: path.into(),
+            collection: None,
+            category: None,
+            acquired: None,
+            primary: name == "music",
+        };
+        (c, vec![root("music", music), root("music_mixes", mixes)])
+    }
+
+    #[test]
+    fn a_release_is_placed_inside_its_named_folder() {
+        let (c, roots) = two_releases("/data/music", "/data/music_mixes/");
+        c.execute("INSERT INTO releases (artist, title, file_path) VALUES ('Z', 'Elsewhere', '/mnt/x/Z')", [])
+            .unwrap();
+        let v = written(&c, "place", &roots);
+        let rel = |i: usize, k: &str| v["releases"][i].get(k).cloned();
+        assert_eq!(rel(0, "root"), Some("music".into()));
+        assert_eq!(rel(0, "relpath"), Some("A/Ålbum (1999)".into()));
+        assert_eq!(rel(0, "year"), Some(1999.into()));
+        assert_eq!(rel(0, "dir"), Some("/data/music/A/Ålbum (1999)".into()), "kept for today's readers");
+        // Not "music": the two names only begin alike.
+        assert_eq!(rel(1, "root"), Some("music_mixes".into()));
+        assert_eq!(rel(1, "relpath"), Some("A/Mix".into()));
+        assert_eq!(rel(1, "year"), None, "omitted when unknown");
+        assert_eq!((rel(2, "root"), rel(2, "relpath")), (None, None), "outside every library folder");
+        assert_eq!(v["version"], 2);
+    }
+
+    /// Another computer's layout: a library on an external drive, its own names,
+    /// clip folders that mirror other clip folders, and a main library whose
+    /// name begins like the mixes' one.
+    #[test]
+    fn another_computers_layout_places_every_release() {
+        let file = r#"{ "version": 1, "roots": {
+            "music":       { "type": "source", "paths": ["/Users/b/Music/lib"] },
+            "music_apple": { "type": "source", "paths": ["/Volumes/Disk/Apple/Music"],
+                             "covers": "/Users/b/Music/lib-covers", "acquired": "Apple Music" },
+            "music_mixes": { "type": "source", "paths": ["/Users/b/Music/lib_mixes"] },
+            "clips":       { "type": "output", "paths": ["/Users/b/Music/clips"], "mirrorOf": "music" },
+            "clips_comp":  { "type": "output", "paths": ["/Users/b/Music/clips_comp"], "mirrorOf": "clips" }
+        }}"#;
+        let roots = discovery_roots_from(Some("/Users/b/Music/lib"), &manifest(file));
+        let at = |dir: &str| place_in_roots(&roots, dir);
+        let some = |root: &str, rel: &str| Some((root.to_owned(), rel.to_owned()));
+        assert_eq!(roots.len(), 3, "clip folders hold no releases");
+        assert_eq!(at("/Users/b/Music/lib/A/B"), some("music", "A/B"));
+        assert_eq!(at("/Users/b/Music/lib_mixes/A/B"), some("music_mixes", "A/B"));
+        assert_eq!(at("/Volumes/Disk/Apple/Music/A/B"), some("music_apple", "A/B"), "the drive needn't be there");
+        assert_eq!(at("/Users/b/Music/lib-covers/A/B"), None);
+        assert_eq!(at("/Volumes/Disk/Other/A/B"), None);
+    }
+
+    #[test]
+    fn a_copy_elsewhere_is_the_same_discography_and_no_newer() {
+        let (a, a_roots) = two_releases("/data/music", "/data/music_mixes");
+        let first = written(&a, "mark-a", &a_roots)["discography"].clone();
+        assert_eq!(first["id"].as_str().unwrap().len(), 32);
+        a.execute("UPDATE discography SET changed_at = 100", []).unwrap();
+        // The same database opened where the folders are somewhere else.
+        let (b, b_roots) = two_releases("/Volumes/Disk/Music", "/Users/a/Mixes");
+        let (uid, content): (String, String) = a
+            .query_row("SELECT uid, content FROM discography", [], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap();
+        b.execute("INSERT INTO discography VALUES (1, ?1, ?2, 100)", params![uid, content]).unwrap();
+        let again = written(&a, "mark-a2", &a_roots)["discography"].clone();
+        let copy = written(&b, "mark-b", &b_roots)["discography"].clone();
+        assert_eq!(again["changedAt"], 100, "writing it again doesn't make it newer");
+        assert_eq!(copy, again);
+        // Someone else's with the very same releases is still another one.
+        let (other, roots) = two_releases("/data/music", "/data/music_mixes");
+        assert_ne!(written(&other, "mark-c", &roots)["discography"]["id"], first["id"]);
+    }
+
+    #[test]
+    fn any_change_to_what_it_says_makes_it_newer() {
+        let (mut c, roots) = two_releases("/data/music", "/data/music_mixes");
+        written(&c, "newer", &roots);
+        // Ahead of the clock, as after the clock was put back.
+        let ahead = 9_000_000_000i64;
+        c.execute("UPDATE discography SET changed_at = ?1", params![ahead]).unwrap();
+        let mut last = ahead;
+        let mut moved = |c: &Connection, what: &str| {
+            let now = written(c, "newer", &roots)["discography"]["changedAt"].as_i64().unwrap();
+            assert_eq!(now, last + 1, "{what}");
+            last = now;
+        };
+        c.execute("UPDATE releases SET year = 2000 WHERE id = 1", []).unwrap();
+        moved(&c, "a year");
+        let id = collection_create(&c, "Shop", None).unwrap().id;
+        moved(&c, "a collection");
+        collection_add(&mut c, id, &[1]).unwrap();
+        moved(&c, "a release filed");
+        c.execute("DELETE FROM releases WHERE id = 2", []).unwrap();
+        moved(&c, "a release removed");
+    }
+
+    /// Write a real catalogue's file from a COPY: NDISC_TEST_DB, NDISC_OUT.
+    #[test]
+    #[ignore]
+    fn catalogue_from_a_copied_database() {
+        let c = Connection::open(std::env::var("NDISC_TEST_DB").unwrap()).unwrap();
+        c.execute_batch(SCHEMA).unwrap();
+        let out = PathBuf::from(std::env::var("NDISC_OUT").unwrap());
+        let roots = discovery_roots_from(Some("/data/music"), &load_suite_roots());
+        let n = write_catalogue_manifest(&c, &out, Some("/data/music".into()), &roots).unwrap();
+        println!("{n} releases");
     }
 
     #[test]
