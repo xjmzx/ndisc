@@ -99,6 +99,10 @@ possible user too.
 Playlists that travel by name rather than file path are useful on the desktop at
 any time, and a phone needs them.
 
+How the data gets there, and back, is planned in nref:
+[`docs/device-sync-plan.md`](https://github.com/xjmzx/nref/blob/main/docs/device-sync-plan.md)
+(2027-01-01).
+
 ## Positioning (open questions)
 
 Added 2026-09-30. None of this is settled; it's the direction the idea
