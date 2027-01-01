@@ -2213,6 +2213,20 @@ export async function deleteReleaseWithFiles(
   return invoke<ResolveSummary>("delete_release_with_files", { releaseId });
 }
 
+/** Another release using a folder, or (`same: false`) one inside it. */
+export interface FolderUser {
+  id: number;
+  artist: string;
+  title: string;
+  same: boolean;
+}
+
+/** The other releases using this one's folder. While there are any, the backend
+ *  refuses to trash it, and refuses to ignore it if one has the same folder. */
+export async function releaseFolderUsers(releaseId: number): Promise<FolderUser[]> {
+  return invoke<FolderUser[]>("release_folder_users", { releaseId });
+}
+
 /** Delete a release AND record its folder so a rescan won't re-import it — the
  *  "keep the files but don't catalogue this" middle option. Files untouched.
  *  Returns the ignored path. Undo with restoreRelease + forgetMergedPath. */

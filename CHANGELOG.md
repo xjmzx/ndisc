@@ -23,6 +23,16 @@ wave; an app-only change bumps ndisc alone. See
 
 ## Unreleased
 
+## 0.23.2 — 2027-01-01
+
+### Fixed
+- **A folder that another release uses can't be trashed or ignored.** When
+  several entries point at one folder, or one's folder is inside another's,
+  deleting an entry with its files took the others' files too, and resolving a
+  duplicate could do the same. Both now refuse and name the other release.
+  *Remove and don't re-import* refuses as well when the folder is shared. The
+  delete dialog says why an option is off; *Remove from library* always works.
+
 ## 0.23.1 — 2027-01-01
 
 ### Fixed

@@ -10243,6 +10243,78 @@ fn audit_release_folder(app: tauri::AppHandle, release_id: i64) -> Result<Folder
     Ok(out)
 }
 
+/// Another release that uses a folder, or one inside it.
+#[derive(Debug, Serialize, Clone, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderUser {
+    pub id: i64,
+    pub artist: String,
+    pub title: String,
+    /// The very same folder, not one inside it.
+    pub same: bool,
+}
+
+/// Every release but `except` whose folder is `dir` or sits inside it. Several
+/// entries can point at one folder (a DVD's mixes catalogued one by one), and
+/// then the folder isn't any single entry's to trash or ignore. Real paths are
+/// compared, so a symlink or a trailing slash doesn't hide a match.
+fn folder_users(conn: &Connection, dir: &Path, except: Option<i64>) -> Result<Vec<FolderUser>, String> {
+    let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    let dir = real(dir);
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, artist, title, file_path FROM releases
+              WHERE file_path IS NOT NULL AND TRIM(file_path) <> '' ORDER BY id",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map([], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get::<_, String>(3)?))
+        })
+        .map_err(|e| e.to_string())?
+        .collect::<rusqlite::Result<Vec<(i64, String, String, String)>>>()
+        .map_err(|e| e.to_string())?;
+    Ok(rows
+        .into_iter()
+        .filter(|(id, ..)| Some(*id) != except)
+        .filter_map(|(id, artist, title, path)| {
+            let p = real(Path::new(path.trim()));
+            p.starts_with(&dir).then(|| FolderUser { id, artist, title, same: p == dir })
+        })
+        .collect())
+}
+
+/// The refusal for trashing `dir`, which would take other releases' files too.
+fn refuse_if_used(conn: &Connection, dir: &Path, except: Option<i64>) -> Result<(), String> {
+    let users = folder_users(conn, dir, except)?;
+    match users.first() {
+        None => Ok(()),
+        Some(u) => Err(format!(
+            "refused: {} by \"{} — {}\"{}. Nothing was trashed.",
+            if u.same { "that folder is also used" } else { "a folder inside it is used" },
+            u.artist,
+            u.title,
+            if users.len() > 1 { format!(" and {} more", users.len() - 1) } else { String::new() },
+        )),
+    }
+}
+
+/// Which other releases use this one's folder, for the delete dialog.
+#[tauri::command]
+async fn release_folder_users(app: tauri::AppHandle, release_id: i64) -> Result<Vec<FolderUser>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = get_release(app.clone(), release_id)?
+            .and_then(|r| r.file_path)
+            .unwrap_or_default();
+        if dir.trim().is_empty() {
+            return Ok(Vec::new());
+        }
+        folder_users(&open(&app)?, Path::new(dir.trim()), Some(release_id))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 /// Shared guard for "we are about to move a directory to the Trash". Every check
 /// here is a REFUSAL, not a warning: the path must be non-empty, resolve to a
 /// real directory, and live INSIDE the configured library root. Also measures
@@ -10319,6 +10391,7 @@ async fn delete_release_with_files(
     }
     let dir = release.file_path.clone().unwrap_or_default();
     let (target, files, bytes) = guard_library_dir(&app, &dir)?;
+    refuse_if_used(&open(&app)?, &target, Some(release_id))?;
 
     let moved = target.clone();
     tauri::async_runtime::spawn_blocking(move || trash::delete(&moved))
@@ -10358,6 +10431,17 @@ fn delete_release_ignore_path(
             .into());
     }
     let conn = open(&app)?;
+    // Only the same folder matters here: an ignored path hides nothing inside it.
+    if let Some(u) = folder_users(&conn, Path::new(&dir), Some(release_id))?
+        .into_iter()
+        .find(|u| u.same)
+    {
+        return Err(format!(
+            "refused: that folder is also used by \"{} — {}\", so it can't be ignored. \
+             Nothing was removed.",
+            u.artist, u.title
+        ));
+    }
     conn.execute("DELETE FROM releases WHERE id = ?1", params![release_id])
         .map_err(|e| e.to_string())?;
     conn.execute(
@@ -10520,22 +10604,7 @@ fn check_ignored_folder_trashable(
     if canonical_roots(&app).iter().any(|root| *root == target) {
         return Err("refused: that is a library root itself".into());
     }
-    let mut stmt = conn
-        .prepare("SELECT id, file_path FROM releases WHERE file_path IS NOT NULL AND file_path <> ''")
-        .map_err(|e| e.to_string())?;
-    let in_use = stmt
-        .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))
-        .map_err(|e| e.to_string())?
-        .filter_map(|r| r.ok())
-        .find(|(_, fp)| {
-            let p = PathBuf::from(fp);
-            let p = p.canonicalize().unwrap_or(p);
-            p.starts_with(&target)
-        });
-    drop(stmt);
-    if let Some((id, fp)) = in_use {
-        return Err(format!("refused: release #{id} lives in that folder ({fp})"));
-    }
+    refuse_if_used(&conn, &target, None)?;
     Ok((target, files, bytes))
 }
 
@@ -10627,6 +10696,8 @@ async fn resolve_duplicate(
             }
         }
     }
+    // Nor any other release's, including one kept inside this folder.
+    refuse_if_used(&open(&app)?, &target, Some(trash_id))?;
 
     // Retract before deleting, so no naddr is left pointing at a dead release.
     let live = loser.last_published_naddr.is_some()
@@ -17463,6 +17534,7 @@ pub fn run() {
             set_cover_art_path,
             assign_release_folders,
             inspect_release_path,
+            release_folder_users,
             clear_release_path,
             generate_keypair,
             import_keypair,
@@ -20358,3 +20430,77 @@ mod release_link_box {
     }
 }
 
+#[cfg(test)]
+mod folder_user_tests {
+    use super::*;
+
+    fn library(name: &str) -> (PathBuf, Connection) {
+        let d = std::env::temp_dir().join(format!("ndisc-shared-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        for f in ["VA/DVD", "VA/DVD 2", "VA/Box/Extra", "VA/Solo"] {
+            std::fs::create_dir_all(d.join(f)).unwrap();
+        }
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch("CREATE TABLE releases (id INTEGER PRIMARY KEY, artist TEXT, title TEXT, file_path TEXT)")
+            .unwrap();
+        for (id, title, path) in [
+            (1, "Mix 1", "VA/DVD"),
+            (2, "The DVD", "VA/DVD/"),
+            (3, "DVD 2", "VA/DVD 2"),
+            (4, "Box", "VA/Box"),
+            (5, "Extra", "VA/Box/Extra"),
+            (6, "Solo", "VA/Solo"),
+        ] {
+            c.execute(
+                "INSERT INTO releases VALUES (?1, 'VA', ?2, ?3)",
+                params![id, title, format!("{}/{path}", d.display())],
+            )
+            .unwrap();
+        }
+        c.execute("INSERT INTO releases VALUES (7, 'VA', 'No folder', NULL)", []).unwrap();
+        (d, c)
+    }
+
+    #[test]
+    fn a_folder_two_entries_share_is_neither_s_to_trash() {
+        let (d, c) = library("same");
+        let users = folder_users(&c, &d.join("VA/DVD"), Some(1)).unwrap();
+        // Not "DVD 2": its name only starts the same way.
+        assert_eq!(users.iter().map(|u| (u.id, u.same)).collect::<Vec<_>>(), vec![(2, true)]);
+        let why = refuse_if_used(&c, &d.join("VA/DVD"), Some(1)).unwrap_err();
+        assert!(why.contains("The DVD"), "{why}");
+        assert!(refuse_if_used(&c, &d.join("VA/DVD"), Some(2)).is_err());
+        // Once the other entry is gone, the folder is its own again.
+        c.execute("DELETE FROM releases WHERE id = 1", []).unwrap();
+        assert!(refuse_if_used(&c, &d.join("VA/DVD"), Some(2)).is_ok());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_folder_with_another_entry_inside_is_kept_but_not_the_other_way_round() {
+        let (d, c) = library("inside");
+        let users = folder_users(&c, &d.join("VA/Box"), Some(4)).unwrap();
+        assert_eq!(users.iter().map(|u| (u.id, u.same)).collect::<Vec<_>>(), vec![(5, false)]);
+        assert!(refuse_if_used(&c, &d.join("VA/Box"), Some(4)).is_err());
+        assert!(refuse_if_used(&c, &d.join("VA/Box/Extra"), Some(5)).is_ok());
+        assert!(refuse_if_used(&c, &d.join("VA/Solo"), Some(6)).is_ok());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// NDISC_TEST_DB is a COPY of a catalogue; prints every folder in use twice.
+    #[test]
+    #[ignore]
+    fn shared_folders_in_a_copied_catalogue() {
+        let c = Connection::open(std::env::var("NDISC_TEST_DB").unwrap()).unwrap();
+        let rows: Vec<(i64, String, String)> = c
+            .prepare("SELECT id, title, file_path FROM releases WHERE file_path LIKE '%/Various Artists/X-Mix%' OR file_path LIKE '%/Rob Hall/%'")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        for (id, title, path) in rows {
+            println!("{id} {title}: {:?}", refuse_if_used(&c, Path::new(&path), Some(id)));
+        }
+    }
+}

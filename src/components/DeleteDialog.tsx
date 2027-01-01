@@ -1,10 +1,12 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { AlertTriangle, Loader2, Trash2, X } from "lucide-react";
 import { cn } from "../lib/cn";
 import {
   deleteRelease,
   deleteReleaseWithFiles,
   deleteReleaseIgnorePath,
+  releaseFolderUsers,
+  type FolderUser,
   type Release,
   type ResolveSummary,
 } from "../lib/tauri";
@@ -22,8 +24,8 @@ function fmtBytes(n: number): string {
  *  Two genuinely different intents, so they are two buttons rather than a
  *  checkbox: "I catalogued this wrong" (drop the row, keep the music) versus
  *  "I don't want this music" (drop both). Trashing is offered only for
- *  unpublished releases with a folder inside the library root — the backend
- *  refuses anything else. */
+ *  unpublished releases with a folder inside the library root that no other
+ *  release uses — the backend refuses anything else. */
 export function DeleteDialog({
   release,
   onCancel,
@@ -38,11 +40,41 @@ export function DeleteDialog({
 
   const published = hasLiveEvent(release);
   const dir = (release.filePath ?? "").trim();
+  // Who else uses the folder: null until known, and nothing that touches the
+  // folder is offered before then.
+  const [users, setUsers] = useState<FolderUser[] | null>(null);
+  useEffect(() => {
+    if (!release.id || !dir) return setUsers([]);
+    setUsers(null);
+    let live = true;
+    releaseFolderUsers(release.id)
+      .then((u) => live && setUsers(u))
+      .catch((e) => live && setError(`Can't check who else uses the folder: ${e}`));
+    return () => {
+      live = false;
+    };
+  }, [release.id, dir]);
+  const named = (list: FolderUser[]) =>
+    `“${list[0].artist} — ${list[0].title}”` +
+    (list.length > 1 ? ` and ${list.length - 1} more` : "");
+  const sameFolder = users?.filter((u) => u.same) ?? [];
+
   // Why trashing isn't on the table, when it isn't.
   const blocked = published
     ? "published — Unpublish it first, so no naddr points at missing files"
     : !dir
       ? "no folder on disk for this release"
+      : !users
+        ? "checking who else uses the folder"
+        : sameFolder.length > 0
+          ? `the folder is also used by ${named(sameFolder)}`
+          : users.length > 0
+            ? `it holds the folder of ${named(users)}`
+            : null;
+  const ignoreBlocked = !users
+    ? "checking who else uses the folder"
+    : sameFolder.length > 0
+      ? `the folder is also used by ${named(sameFolder)}`
       : null;
 
   const details = [
@@ -118,7 +150,10 @@ export function DeleteDialog({
             </div>
             <div className="text-[11px] text-muted">
               Drops the database row only — the files stay exactly where they are.
-              {dir && " A rescan will find the folder again and re-import it."}
+              {dir &&
+                (sameFolder.length > 0
+                  ? ` The folder stays in the catalogue with ${named(sameFolder)}.`
+                  : " A rescan will find the folder again and re-import it.")}
               {published && (
                 <span className="text-nostr">
                   {" "}
@@ -131,18 +166,27 @@ export function DeleteDialog({
           {dir && (
             <button
               onClick={() => run("ignore")}
-              disabled={busy !== null}
-              className="w-full text-left rounded border border-surface/60 bg-surface/20
-                         hover:border-accent/50 p-2 disabled:opacity-40 transition-colors"
+              disabled={busy !== null || ignoreBlocked !== null}
+              title={ignoreBlocked ?? undefined}
+              className={cn(
+                "w-full text-left rounded border border-surface/60 p-2 transition-colors",
+                ignoreBlocked
+                  ? "bg-surface/10 opacity-50 cursor-not-allowed"
+                  : "bg-surface/20 hover:border-accent/50 disabled:opacity-40",
+              )}
             >
               <div className="text-xs text-fg/90 inline-flex items-center gap-1.5">
                 {busy === "ignore" && <Loader2 size={12} className="animate-spin" />}
                 Remove and don't re-import
               </div>
               <div className="text-[11px] text-muted">
-                Drops the row and keeps the files, but records the folder so a
-                rescan won't bring it back. For folders you want on disk but not
-                in the catalogue. Undoable.
+                {ignoreBlocked ? (
+                  <span className="inline-flex items-center gap-1 text-warn">
+                    <AlertTriangle size={11} className="shrink-0" /> unavailable — {ignoreBlocked}
+                  </span>
+                ) : (
+                  "Drops the row and keeps the files, but records the folder so a rescan won't bring it back. For folders you want on disk but not in the catalogue. Undoable."
+                )}
               </div>
             </button>
           )}
