@@ -11,7 +11,7 @@ import {
   type DiscogsImport,
   type DiscogsRow,
   type ScanDiscogsReport,
-  type SimilarChoice,
+  type DiscogsChoice,
 } from "../lib/tauri";
 
 const MEDIA = ["both", "physical", "digital"] as const;
@@ -22,7 +22,7 @@ export interface DiscogsChoices {
   collection: string;
   /** Lock a collection made here. Null until chosen: see `discogsPlan`. */
   lock: boolean | null;
-  similar: Record<number, SimilarChoice>;
+  rows: Record<number, DiscogsChoice>;
 }
 
 const n = (x: number) => x.toLocaleString();
@@ -31,12 +31,14 @@ const n = (x: number) => x.toLocaleString();
 export function discogsPlan(report: ScanDiscogsReport, c: DiscogsChoices) {
   const rows = report.rows.filter((r) => c.medium === "both" || r.medium === c.medium);
   const of = (s: DiscogsRow["status"]) => rows.filter((r) => r.status === s);
-  const similar = of("similar");
-  // Using the one that is here is the choice that can be undone by unfiling.
-  const choice = (r: DiscogsRow): SimilarChoice => c.similar[r.discogsId ?? 0] ?? "have";
-  const chosen = (x: SimilarChoice) => similar.filter((r) => choice(r) === x);
+  const [similar, fresh] = [of("similar"), of("new")];
+  // For one that looks like yours, using yours is the choice that is undone by
+  // unfiling it.
+  const choice = (r: DiscogsRow): DiscogsChoice =>
+    c.rows[r.discogsId ?? 0] ?? (r.status === "similar" ? "have" : "new");
+  const chosen = (x: DiscogsChoice) => [...similar, ...fresh].filter((r) => choice(r) === x);
   const here = [...of("have"), ...chosen("have")];
-  const isNew = [...of("new"), ...chosen("new")];
+  const isNew = chosen("new");
   // A release owned twice is two rows, and one release.
   const adding = new Set(isNew.map((r, i) => r.discogsId ?? `row ${i}`)).size;
   const hereIds = new Set(here.flatMap((r) => r.matches.map((m) => m.id)));
@@ -51,8 +53,8 @@ export function discogsPlan(report: ScanDiscogsReport, c: DiscogsChoices) {
     medium: c.medium === "both" ? undefined : c.medium,
     collection: collection || undefined,
     lockNew: lock,
-    similar: Object.fromEntries(
-      similar.filter((r) => r.discogsId != null).map((r) => [r.discogsId, choice(r)]),
+    choices: Object.fromEntries(
+      [...similar, ...fresh].filter((r) => r.discogsId != null).map((r) => [r.discogsId, choice(r)]),
     ),
   };
   const button = collection
@@ -60,12 +62,12 @@ export function discogsPlan(report: ScanDiscogsReport, c: DiscogsChoices) {
       ? `Add ${n(adding)}, file ${n(adding + filing)}`
       : `File ${n(filing)} release${filing === 1 ? "" : "s"}`
     : `Add ${n(adding)} release${adding === 1 ? "" : "s"}`;
-  return { have: of("have"), similar, choice, fresh: of("new"), adding, filing, published, lock, options, button };
+  return { have: of("have"), similar, choice, fresh, adding, filing, published, lock, options, button };
 }
 
-const CHOICES: { key: SimilarChoice; label: string; title: string }[] = [
+const CHOICES: { key: DiscogsChoice; label: string; title: string }[] = [
   { key: "have", label: "same", title: "It's the one you have: file that one" },
-  { key: "new", label: "add", title: "Another release: add it to the catalogue" },
+  { key: "new", label: "add", title: "Add it to the catalogue as a new release" },
   { key: "skip", label: "skip", title: "Leave this row out" },
 ];
 
@@ -85,6 +87,8 @@ export function DiscogsPreview({
       .catch(() => setCollections([]));
   }, []);
   const plan = discogsPlan(report, choices);
+  const pick = (r: DiscogsRow, x: DiscogsChoice) =>
+    r.discogsId != null && onChange({ ...choices, rows: { ...choices.rows, [r.discogsId]: x } });
   const name = choices.collection.trim().toLowerCase();
   const existing = collections.find((c) => c.name.trim().toLowerCase() === name);
 
@@ -104,7 +108,7 @@ export function DiscogsPreview({
 
       {plan.similar.length > 0 && (
         <div>
-          <p className="text-muted">You have these under another edition, or not linked to Discogs:</p>
+          <p className="text-muted">You seem to have these already, as another edition or not linked to Discogs:</p>
           <ul className="mt-1 max-h-56 overflow-auto space-y-1">
             {plan.similar.map((r, i) => {
               const m = r.matches[0];
@@ -114,7 +118,7 @@ export function DiscogsPreview({
                     <p className="truncate" title={`${r.artist} — ${r.title}`}>
                       {r.artist} — {r.title}
                     </p>
-                    <p className="truncate text-[11px] text-muted" title={`${r.format}\nHere: ${m.format ?? m.medium}`}>
+                    <p className="truncate text-[11px] text-muted" title={`${r.format}\nHere: ${m.artist} — ${m.title}, ${m.format ?? m.medium}`}>
                       {r.format || r.medium} · here: {m.format ?? m.medium}
                       {m.discogsId == null && ", not linked"}
                     </p>
@@ -122,10 +126,7 @@ export function DiscogsPreview({
                   <Pick
                     options={CHOICES}
                     value={plan.choice(r)}
-                    onPick={(x) =>
-                      r.discogsId != null &&
-                      onChange({ ...choices, similar: { ...choices.similar, [r.discogsId]: x } })
-                    }
+                    onPick={(x) => pick(r, x)}
                   />
                 </li>
               );
@@ -135,14 +136,23 @@ export function DiscogsPreview({
       )}
 
       {plan.fresh.length > 0 && (
-        <details>
-          <summary className="cursor-pointer text-muted">
-            {n(plan.fresh.length)} new, without files
-          </summary>
-          <ul className="mt-1 max-h-40 overflow-auto space-y-0.5">
+        // A first import can have hundreds, all wanted: then it starts closed.
+        <details open={plan.fresh.length <= 12}>
+          <summary className="cursor-pointer text-muted">{n(plan.fresh.length)} new, added without files:</summary>
+          <ul className="mt-1 max-h-56 overflow-auto space-y-1">
             {plan.fresh.map((r, i) => (
-              <li key={i} className="truncate text-fg/80" title={r.format}>
-                {r.artist} — {r.title}
+              <li key={`${r.discogsId}-${i}`} className="flex items-center gap-2 rounded-md bg-surface/40 px-2 py-1.5">
+                <div className="min-w-0 flex-1">
+                  <p className="truncate" title={`${r.artist} — ${r.title}`}>
+                    {r.artist} — {r.title}
+                  </p>
+                  <p className="truncate text-[11px] text-muted" title={r.format}>
+                    {r.format || r.medium}
+                  </p>
+                </div>
+                {r.discogsId != null && (
+                  <Pick options={CHOICES.filter((c) => c.key !== "have")} value={plan.choice(r)} onPick={(x) => pick(r, x)} />
+                )}
               </li>
             ))}
           </ul>

@@ -81,7 +81,7 @@ export interface LibraryController {
   reset: () => void;
 }
 
-const NO_CHOICES: DiscogsChoices = { medium: "both", collection: "Discogs", lock: null, similar: {} };
+const NO_CHOICES: DiscogsChoices = { medium: "both", collection: "Discogs", lock: null, rows: {} };
 
 export function useLibrary(
   reloadKey: number,

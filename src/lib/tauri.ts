@@ -167,9 +167,9 @@ export interface DiscogsRow {
   }[];
 }
 
-/** For a `similar` row: file the release that is there, add a new one, or
- *  leave the row out. */
-export type SimilarChoice = "have" | "new" | "skip";
+/** For a row that isn't here by its ID: file the one it looks like (`similar`
+ *  only), add it, or leave it out. */
+export type DiscogsChoice = "have" | "new" | "skip";
 
 export interface DiscogsImport {
   medium?: "physical" | "digital";
@@ -179,7 +179,7 @@ export interface DiscogsImport {
   /** Whether a collection made here is locked against publishing. */
   lockNew?: boolean;
   /** By Discogs ID. A row left out of it is added. */
-  similar?: Record<number, SimilarChoice>;
+  choices?: Record<number, DiscogsChoice>;
 }
 
 export interface ScanBandcampReport {

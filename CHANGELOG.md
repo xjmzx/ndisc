@@ -23,6 +23,20 @@ wave; an app-only change bumps ndisc alone. See
 
 ## Unreleased
 
+## 0.24.2 — 2027-01-01
+
+### Added
+- In the Discogs preview, each new release can be added or skipped. All are added
+  unless you say otherwise.
+
+## 0.24.1 — 2027-01-01
+
+### Fixed
+- **The Discogs preview counted some releases as new that were already here**: a
+  second edition of one that is also in the export, such as a record and its
+  files, and one whose artists are written another way but whose catalogue
+  number and title agree. Both are now among those to check.
+
 ## 0.24.0 — 2027-01-01
 
 ### Added

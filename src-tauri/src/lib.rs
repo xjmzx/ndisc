@@ -15752,15 +15752,25 @@ fn discogs_match_key(artist: &str, title: &str) -> String {
     apple_import::match_key(a, title)
 }
 
+/// The same record by catalogue number and title, whoever it is under: Discogs
+/// has "Tryphème, Akilam Feat. …" where a tag has "Akilam & Tryphème".
+fn discogs_catalog_key(catalog: &str, title: &str) -> Option<String> {
+    let cat: String = catalog.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect();
+    let title = apple_import::match_key("", title);
+    (cat.chars().any(|c| c.is_ascii_digit()) && title != "|").then(|| format!("{cat}{title}"))
+}
+
 /// What the catalogue has for each row. Shared by the preview and the import,
 /// so the one does what the other showed.
 fn plan_discogs(conn: &Connection, rows: &[CsvRow]) -> Result<Vec<DiscogsRow>, String> {
     let mut stmt = conn
-        .prepare("SELECT id, artist, title, medium, format, discogs_id, publish_state FROM releases ORDER BY id")
+        .prepare("SELECT id, artist, title, medium, format, discogs_id, publish_state,
+                    COALESCE(catalog_number, '')
+               FROM releases ORDER BY id")
         .map_err(|e| e.to_string())?;
     let all = stmt
         .query_map([], |r| {
-            Ok(DiscogsMatch {
+            let m = DiscogsMatch {
                 id: r.get(0)?,
                 artist: r.get(1)?,
                 title: r.get(2)?,
@@ -15768,27 +15778,25 @@ fn plan_discogs(conn: &Connection, rows: &[CsvRow]) -> Result<Vec<DiscogsRow>, S
                 format: r.get(4)?,
                 discogs_id: r.get(5)?,
                 published: r.get::<_, Option<String>>(6)?.is_some(),
-            })
+            };
+            Ok((m, r.get::<_, String>(7)?))
         })
         .map_err(|e| e.to_string())?
         .collect::<rusqlite::Result<Vec<_>>>()
         .map_err(|e| e.to_string())?;
     let mut by_discogs: HashMap<i64, Vec<&DiscogsMatch>> = HashMap::new();
     let mut by_name: HashMap<String, Vec<&DiscogsMatch>> = HashMap::new();
-    for m in &all {
+    let mut by_catalog: HashMap<String, Vec<&DiscogsMatch>> = HashMap::new();
+    for (m, catalog) in &all {
         if let Some(d) = m.discogs_id {
             by_discogs.entry(d).or_default().push(m);
+        }
+        if let Some(k) = discogs_catalog_key(catalog, &m.title) {
+            by_catalog.entry(k).or_default().push(m);
         }
         by_name.entry(discogs_match_key(&m.artist, &m.title)).or_default().push(m);
     }
     let id_of = |row: &CsvRow| cell(row, "release_id").parse::<i64>().ok();
-    // A release that is itself in the export is no stand-in for another edition.
-    let exact: HashSet<i64> = rows
-        .iter()
-        .filter_map(|r| by_discogs.get(&id_of(r)?))
-        .flatten()
-        .map(|m| m.id)
-        .collect();
     Ok(rows
         .iter()
         .map(|row| {
@@ -15799,12 +15807,15 @@ fn plan_discogs(conn: &Connection, rows: &[CsvRow]) -> Result<Vec<DiscogsRow>, S
             let (status, matches) = if let Some(ms) = have {
                 ("have", ms.iter().map(|m| (*m).clone()).collect())
             } else {
-                // The same medium first, then one not yet linked to Discogs.
+                // The same medium first, then one not yet linked to Discogs. One
+                // that is in the export itself counts too: a record and its
+                // files are two rows there, and usually one release here.
+                let by_cat = discogs_catalog_key(cell(row, "Catalog#"), title).and_then(|k| by_catalog.get(&k));
                 let best = by_name
                     .get(&discogs_match_key(artist, title))
                     .into_iter()
+                    .chain(by_cat)
                     .flatten()
-                    .filter(|m| !exact.contains(&m.id))
                     .min_by_key(|m| (m.medium != medium, m.discogs_id.is_some(), m.id));
                 match best {
                     Some(m) => ("similar", vec![(*m).clone()]),
@@ -15877,9 +15888,9 @@ pub struct DiscogsImport {
     pub collection: Option<String>,
     /// Whether a collection made here is locked against publishing.
     pub lock_new: Option<bool>,
-    /// For a `similar` row, by Discogs ID: "have" files the release that is
-    /// there, "skip" leaves the row out, anything else adds it.
-    pub similar: HashMap<i64, String>,
+    /// For a `similar` or `new` row, by Discogs ID: "skip" leaves it out, "have"
+    /// files the release that is there (`similar` only), anything else adds it.
+    pub choices: HashMap<i64, String>,
 }
 
 #[tauri::command]
@@ -15936,9 +15947,9 @@ fn import_discogs_rows(
             summary.skipped += 1;
             continue;
         }
-        let choice = p.discogs_id.and_then(|d| options.similar.get(&d)).map(String::as_str);
+        let choice = p.discogs_id.and_then(|d| options.choices.get(&d)).map(String::as_str);
         let here: Vec<i64> = match (p.status, choice) {
-            ("similar", Some("skip")) => {
+            ("similar" | "new", Some("skip")) => {
                 summary.skipped += 1;
                 continue;
             }
@@ -20733,8 +20744,8 @@ mod discogs_import_tests {
             got,
             [
                 ("have", Some(1)),
-                // The CD beside the LP that is in the export too: both are owned.
-                ("new", None),
+                // The CD beside the LP that is in the export too: for the user.
+                ("similar", Some(1)),
                 ("similar", Some(2)),
                 ("similar", Some(3)),
                 ("new", None),
@@ -20744,12 +20755,31 @@ mod discogs_import_tests {
     }
 
     #[test]
+    fn another_way_of_naming_the_artists_is_caught_by_the_catalogue_number() {
+        let c = db();
+        c.execute(
+            "INSERT INTO releases (id, artist, title, medium, catalog_number)
+             VALUES (9, 'Akilam & Tryphème', 'Beauty Language (feat. Nasree Diop)', 'digital', 'PFU001')",
+            [],
+        )
+        .unwrap();
+        let plan = |cat: &str, title: &str| {
+            let mut r = row("500", "Tryphème, Akilam Feat. Nasree Diop", title, "File");
+            r.insert("Catalog#".into(), cat.into());
+            plan_discogs(&c, &[r]).unwrap().remove(0).status
+        };
+        assert_eq!(plan("PFU 001", "Beauty Language"), "similar");
+        assert_eq!(plan("PFU001", "Another Title"), "new");
+        assert_eq!(plan("none", "Beauty Language"), "new");
+    }
+
+    #[test]
     fn what_is_already_here_is_filed_and_a_second_run_changes_nothing() {
         let mut c = db();
         let o = DiscogsImport {
             collection: Some(" Discogs ".into()),
             lock_new: Some(false),
-            similar: [(200, "have".to_string()), (301, "skip".to_string())].into(),
+            choices: [(101, "new".to_string()), (200, "have".to_string()), (301, "skip".to_string())].into(),
             ..Default::default()
         };
         let s = import_discogs_rows(&mut c, &rows(), &o, |_| {}).unwrap();
@@ -20797,12 +20827,26 @@ mod discogs_import_tests {
         for p in plan.iter().filter(|p| p.status != "have") {
             println!("  {} {} — {} [{}] ~ {:?}", p.status, p.artist, p.title, p.format, p.matches.first());
         }
-        let similar = plan.iter().filter_map(|p| Some((p.discogs_id?, "have".to_string()))).collect();
-        let o = DiscogsImport { collection: Some("Discogs".into()), lock_new: Some(false), similar, ..Default::default() };
+        let choices = plan.iter().filter_map(|p| Some((p.discogs_id?, "have".to_string()))).collect();
+        let o = DiscogsImport { collection: Some("Discogs".into()), lock_new: Some(false), choices, ..Default::default() };
         for _ in 0..2 {
             let s = import_discogs_rows(&mut c, &rows, &o, |_| {}).unwrap();
             println!("added {} here {} filed {} errors {:?}", s.imported, s.skipped, s.filed, s.errors);
         }
+    }
+
+    #[test]
+    fn a_new_release_can_be_left_out() {
+        let mut c = db();
+        let skip = |ids: &[i64]| DiscogsImport {
+            collection: Some("Discogs".into()),
+            choices: ids.iter().map(|&i| (i, "skip".to_string())).collect(),
+            ..Default::default()
+        };
+        // 400 is new, and there twice; 100 is here already, so skip means nothing.
+        let s = import_discogs_rows(&mut c, &rows(), &skip(&[100, 101, 200, 301, 400]), |_| {}).unwrap();
+        assert_eq!((s.imported, s.skipped, s.filed), (0, 6, 1));
+        assert_eq!(filed(&c), [1]);
     }
 
     #[test]
