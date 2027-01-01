@@ -15687,12 +15687,12 @@ pub struct DiscogsRow {
     /// under another edition, or not linked to Discogs. `new`: neither.
     pub status: &'static str,
     /// The releases for `have` (usually one), or the one most alike for `similar`.
-    pub matches: Vec<DiscogsMatch>,
+    pub matches: Vec<CatalogueMatch>,
 }
 
 #[derive(Serialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
-pub struct DiscogsMatch {
+pub struct CatalogueMatch {
     pub id: i64,
     pub artist: String,
     pub title: String,
@@ -15764,13 +15764,13 @@ fn discogs_catalog_key(catalog: &str, title: &str) -> Option<String> {
 /// so the one does what the other showed.
 fn plan_discogs(conn: &Connection, rows: &[CsvRow]) -> Result<Vec<DiscogsRow>, String> {
     let mut stmt = conn
-        .prepare("SELECT id, artist, title, medium, format, discogs_id, publish_state,
+        .prepare("SELECT id, artist, title, COALESCE(medium, ''), format, discogs_id, publish_state,
                     COALESCE(catalog_number, '')
                FROM releases ORDER BY id")
         .map_err(|e| e.to_string())?;
     let all = stmt
         .query_map([], |r| {
-            let m = DiscogsMatch {
+            let m = CatalogueMatch {
                 id: r.get(0)?,
                 artist: r.get(1)?,
                 title: r.get(2)?,
@@ -15784,9 +15784,9 @@ fn plan_discogs(conn: &Connection, rows: &[CsvRow]) -> Result<Vec<DiscogsRow>, S
         .map_err(|e| e.to_string())?
         .collect::<rusqlite::Result<Vec<_>>>()
         .map_err(|e| e.to_string())?;
-    let mut by_discogs: HashMap<i64, Vec<&DiscogsMatch>> = HashMap::new();
-    let mut by_name: HashMap<String, Vec<&DiscogsMatch>> = HashMap::new();
-    let mut by_catalog: HashMap<String, Vec<&DiscogsMatch>> = HashMap::new();
+    let mut by_discogs: HashMap<i64, Vec<&CatalogueMatch>> = HashMap::new();
+    let mut by_name: HashMap<String, Vec<&CatalogueMatch>> = HashMap::new();
+    let mut by_catalog: HashMap<String, Vec<&CatalogueMatch>> = HashMap::new();
     for (m, catalog) in &all {
         if let Some(d) = m.discogs_id {
             by_discogs.entry(d).or_default().push(m);
@@ -15877,7 +15877,7 @@ mod discogs_csv_notes_tests {
 }
 
 /// How to run the import. The default takes in every release that isn't there by
-/// its Discogs ID, and files nothing: what Setup does.
+/// its Discogs ID, and files nothing.
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase", default)]
 pub struct DiscogsImport {
@@ -15909,6 +15909,40 @@ fn import_discogs_csv(
         refresh_suite_manifests(&app);
     }
     Ok(summary)
+}
+
+/// File what an import added or recognised into the collection called `name`,
+/// and say how many were not in it before. No name, or nothing to file, makes no
+/// collection; the lock of one that exists is left alone.
+fn file_imported(
+    conn: &Connection,
+    name: Option<&str>,
+    lock_new: Option<bool>,
+    release_ids: &[i64],
+) -> Result<usize, String> {
+    let Some(name) = name.map(str::trim).filter(|n| !n.is_empty() && !release_ids.is_empty()) else {
+        return Ok(0);
+    };
+    let id = match open_collection_named(conn, name)? {
+        Some(id) => id,
+        None => {
+            let id = collection_create(conn, name, None)?.id;
+            if lock_new == Some(false) {
+                collection_update(conn, id, &CollectionPatch { locked: Some(false), ..Default::default() })?;
+            }
+            id
+        }
+    };
+    let mut filed = 0;
+    for rid in release_ids {
+        filed += conn
+            .execute(
+                "INSERT OR IGNORE INTO release_collections (release_id, collection_id) VALUES (?1, ?2)",
+                params![rid, id],
+            )
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(filed)
 }
 
 fn import_discogs_rows(
@@ -15998,28 +16032,7 @@ fn import_discogs_rows(
         }
     }
 
-    let name = options.collection.as_deref().map(str::trim).filter(|n| !n.is_empty());
-    if let Some(name) = name.filter(|_| !to_file.is_empty()) {
-        let open = open_collection_named(&tx, name)?;
-        let id = match open {
-            Some(id) => id,
-            None => {
-                let id = collection_create(&tx, name, None)?.id;
-                if options.lock_new == Some(false) {
-                    collection_update(&tx, id, &CollectionPatch { locked: Some(false), ..Default::default() })?;
-                }
-                id
-            }
-        };
-        for rid in to_file {
-            summary.filed += tx
-                .execute(
-                    "INSERT OR IGNORE INTO release_collections (release_id, collection_id) VALUES (?1, ?2)",
-                    params![rid, id],
-                )
-                .map_err(|e| e.to_string())?;
-        }
-    }
+    summary.filed = file_imported(&tx, options.collection.as_deref(), options.lock_new, &to_file)?;
     tx.commit().map_err(|e| e.to_string())?;
     Ok(summary)
 }
@@ -16038,19 +16051,6 @@ pub struct ScanAppleReport {
     pub tracks: usize,
     /// Music videos and tracks without an album name.
     pub skipped_tracks: usize,
-    pub albums: usize,
-    pub full: usize,
-    pub partial: usize,
-    /// Albums the catalogue already holds — skipped on import.
-    pub existing: usize,
-    /// Albums whose folder another album got to first, in this export or in
-    /// the catalogue. A real album lost to a shared folder, not a duplicate.
-    pub folder_taken: usize,
-    /// Albums with no folder of their own that clash with another album's
-    /// match key. The only clash that still skips (2026-11-29).
-    pub duplicate: usize,
-    pub new_full: usize,
-    pub new_partial: usize,
     /// Albums whose tracks agree on one folder — the ones that can carry a
     /// `file_path` (2026-11-28).
     pub with_path: usize,
@@ -16058,118 +16058,188 @@ pub struct ScanAppleReport {
     /// library sits on a drive that is not mounted; the path is imported
     /// either way, since absence is not evidence the file has gone.
     pub path_on_disk: usize,
+    /// One per album, in the export's order.
+    pub rows: Vec<AppleRow>,
 }
 
-/// Every non-null value of a single TEXT column, as a set. Used by the Apple
-/// import to learn the `file_path`s and merged paths already on record.
-fn string_set(conn: &Connection, sql: &str) -> Result<HashSet<String>, String> {
-    let mut stmt = conn.prepare(sql).map_err(|e| e.to_string())?;
-    let rows = stmt
-        .query_map([], |r| r.get::<_, String>(0))
-        .map_err(|e| e.to_string())?;
-    let mut out = HashSet::new();
-    for row in rows {
-        out.insert(row.map_err(|e| e.to_string())?);
-    }
-    Ok(out)
+#[derive(Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct AppleRow {
+    /// Names the album in `AppleImport::choices`.
+    pub key: String,
+    pub artist: String,
+    pub title: String,
+    pub format: String,
+    pub held: i64,
+    pub track_total: Option<i64>,
+    pub full: bool,
+    /// `have`: the release with its folder, or its artist and title. `similar`:
+    /// one that differs in brackets or an "EP", or is a record. `new`: neither.
+    /// Left out whatever is chosen: `folder`, another album of the export has
+    /// its folder; `repeat`, it has no folder and repeats another album;
+    /// `removed`, its folder was taken out of the catalogue.
+    pub status: &'static str,
+    /// The release for `have` and `similar`.
+    pub matches: Vec<CatalogueMatch>,
 }
 
-fn catalogue_keys(conn: &Connection) -> Result<HashSet<String>, String> {
+/// How to run the import. The default takes in every album that isn't there,
+/// and files nothing.
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AppleImport {
+    /// Only albums with every track bought.
+    pub full_only: bool,
+    /// File what is added, and what is already here, into this collection.
+    pub collection: Option<String>,
+    /// Whether a collection made here is locked. None: locked.
+    pub lock_new: Option<bool>,
+    /// For a `similar` or `new` album, by its key: "skip" leaves it out, "new"
+    /// adds it, "have" files the release that is there (`similar` only). One
+    /// left out is filed if `similar`, and added if `new`.
+    pub choices: HashMap<String, String>,
+}
+
+/// What the catalogue has for each album. Shared by the preview and the import,
+/// so the one does what the other showed.
+fn plan_apple(conn: &Connection, albums: &[apple_import::AppleAlbum]) -> Result<Vec<AppleRow>, String> {
     let mut stmt = conn
-        .prepare("SELECT artist, title FROM releases")
+        .prepare("SELECT id, artist, title, COALESCE(medium, ''), format, discogs_id, publish_state,
+                    COALESCE(file_path, '')
+               FROM releases ORDER BY id")
         .map_err(|e| e.to_string())?;
-    let rows = stmt
-        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+    let all = stmt
+        .query_map([], |r| {
+            let m = CatalogueMatch {
+                id: r.get(0)?,
+                artist: r.get(1)?,
+                title: r.get(2)?,
+                medium: r.get(3)?,
+                format: r.get(4)?,
+                discogs_id: r.get(5)?,
+                published: r.get::<_, Option<String>>(6)?.is_some(),
+            };
+            Ok((m, r.get::<_, String>(7)?))
+        })
+        .map_err(|e| e.to_string())?
+        .collect::<rusqlite::Result<Vec<_>>>()
         .map_err(|e| e.to_string())?;
-    let mut keys = HashSet::new();
-    for row in rows {
-        let (a, t) = row.map_err(|e| e.to_string())?;
-        keys.insert(apple_import::match_key(&a, &t));
+    let words = |s: &str| s.to_lowercase().split_whitespace().collect::<Vec<_>>().join(" ");
+    let spelled = |artist: &str, title: &str| (words(artist), words(title));
+    let mut by_path: HashMap<&str, &CatalogueMatch> = HashMap::new();
+    let mut by_key: HashMap<String, Vec<&CatalogueMatch>> = HashMap::new();
+    let mut by_id: HashMap<i64, &CatalogueMatch> = HashMap::new();
+    for (m, path) in &all {
+        if !path.trim().is_empty() {
+            by_path.entry(path).or_insert(m);
+        }
+        by_key.entry(apple_import::match_key(&m.artist, &m.title)).or_default().push(m);
+        by_id.insert(m.id, m);
     }
-    Ok(keys)
+    // A folder deliberately removed as a duplicate does not come back through
+    // the XML: the user has already said it isn't wanted as its own release.
+    // The release it was merged into is the album, if there is one.
+    let mut stmt = conn.prepare("SELECT path, survivor_id FROM merged_paths").map_err(|e| e.to_string())?;
+    let merged: HashMap<String, Option<i64>> = stmt
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .map_err(|e| e.to_string())?
+        .collect::<rusqlite::Result<_>>()
+        .map_err(|e| e.to_string())?;
+
+    // Within the export the FOLDER is the identity, not the key (2026-11-29).
+    // `match_key` ignores bracketed qualifiers and a trailing EP/Single, which
+    // is right for finding one album under two spellings but wrong for two
+    // albums: it collapsed "Halloween" into "Halloween (Part Two)" and three EPs
+    // into the albums they share a name with — 15 real releases on the Mac's
+    // 1,325-album export. So the key turns away only an album with NO folder.
+    //
+    // Complete albums claim first, so "full albums only" never loses one to a
+    // partial album it leaves out.
+    let mut folders: HashSet<&str> = HashSet::new();
+    let mut keys: HashSet<String> = HashSet::new();
+    let mut plan: Vec<Option<(&'static str, Option<&CatalogueMatch>)>> = vec![None; albums.len()];
+    for full in [true, false] {
+        for (i, a) in albums.iter().enumerate().filter(|(_, a)| a.full == full) {
+            let key = apple_import::match_key(&a.artist, &a.title);
+            plan[i] = Some((|| {
+                if let Some(dir) = a.dir.as_deref() {
+                    if let Some(survivor) = merged.get(dir) {
+                        let m = survivor.and_then(|id| by_id.get(&id)).copied();
+                        return (if m.is_some() { "have" } else { "removed" }, m);
+                    }
+                    if let Some(m) = by_path.get(dir) {
+                        return ("have", Some(*m));
+                    }
+                    if !folders.insert(dir) {
+                        return ("folder", None);
+                    }
+                }
+                // The catalogue wins whatever folder the album has: a release's
+                // file_path is wherever its own files are. A download first.
+                let name = spelled(&a.artist, &a.title);
+                let exact = |m: &CatalogueMatch| m.medium != "physical" && spelled(&m.artist, &m.title) == name;
+                if let Some(m) = by_key
+                    .get(&key)
+                    .and_then(|ms| ms.iter().min_by_key(|m| (!exact(m), m.medium == "physical", m.id)))
+                {
+                    return (if exact(m) { "have" } else { "similar" }, Some(*m));
+                }
+                if !keys.insert(key.clone()) && a.dir.is_none() {
+                    return ("repeat", None);
+                }
+                ("new", None)
+            })());
+        }
+    }
+    Ok(albums
+        .iter()
+        .zip(plan)
+        .map(|(a, p)| {
+            let (status, m) = p.unwrap_or(("new", None));
+            AppleRow {
+                key: format!("{}|{}|{}", a.artist, a.title, a.dir.as_deref().unwrap_or("")),
+                artist: a.artist.clone(),
+                title: a.title.clone(),
+                format: a.format.clone(),
+                held: a.held,
+                track_total: a.track_total,
+                full: a.full,
+                status,
+                matches: m.cloned().into_iter().collect(),
+            }
+        })
+        .collect())
 }
 
 #[tauri::command]
 fn scan_apple_xml(app: tauri::AppHandle, path: String) -> Result<ScanAppleReport, String> {
     let lib = apple_import::read_library(std::path::Path::new(&path))?;
-    let conn = open(&app)?;
-    // The same two sets, the same order, as `import_apple_albums` — a dry run
-    // that does not model the file_path check predicts a larger import than
-    // it performs.
-    let catalogue = catalogue_keys(&conn)?;
-    let mut taken: HashSet<String> = HashSet::new();
-    let mut paths = string_set(&conn, "SELECT file_path FROM releases WHERE TRIM(COALESCE(file_path,'')) <> ''")?;
-    let merged = string_set(&conn, "SELECT path FROM merged_paths")?;
-    let mut report = ScanAppleReport {
+    let dirs: Vec<&str> = lib.albums.iter().filter_map(|a| a.dir.as_deref()).collect();
+    Ok(ScanAppleReport {
         tracks: lib.tracks,
         skipped_tracks: lib.skipped_tracks,
-        albums: lib.albums.len(),
-        full: 0,
-        partial: 0,
-        existing: 0,
-        folder_taken: 0,
-        duplicate: 0,
-        new_full: 0,
-        new_partial: 0,
-        with_path: 0,
-        path_on_disk: 0,
-    };
-    for a in &lib.albums {
-        if let Some(dir) = a.dir.as_deref() {
-            report.with_path += 1;
-            if std::path::Path::new(dir).is_dir() {
-                report.path_on_disk += 1;
-            }
-        }
-        if a.full {
-            report.full += 1;
-        } else {
-            report.partial += 1;
-        }
-        if let Some(dir) = a.dir.as_deref() {
-            if merged.contains(dir) || !paths.insert(dir.to_string()) {
-                report.folder_taken += 1;
-                continue;
-            }
-        }
-        let key = apple_import::match_key(&a.artist, &a.title);
-        if catalogue.contains(&key) {
-            report.existing += 1;
-            continue;
-        }
-        if !taken.insert(key) && a.dir.is_none() {
-            report.duplicate += 1;
-            continue;
-        }
-        if a.full {
-            report.new_full += 1;
-        } else {
-            report.new_partial += 1;
-        }
-    }
-    Ok(report)
+        with_path: dirs.len(),
+        path_on_disk: dirs.iter().filter(|d| std::path::Path::new(d).is_dir()).count(),
+        rows: plan_apple(&open(&app)?, &lib.albums)?,
+    })
 }
 
 #[tauri::command]
 fn import_apple_xml(
     app: tauri::AppHandle,
     path: String,
-    // Only albums with every track bought.
-    full_only: bool,
+    options: Option<AppleImport>,
 ) -> Result<ImportSummary, String> {
     let lib = apple_import::read_library(std::path::Path::new(&path))?;
     let _ = app.emit("import:started", lib.albums.len());
     let mut conn = open(&app)?;
-    import_apple_albums(&mut conn, &lib.albums, full_only, |current, total, label| {
-        let _ = app.emit(
-            "import:progress",
-            ImportProgress {
-                current,
-                total,
-                current_dir: label.to_string(),
-            },
-        );
-    })
+    let summary = import_apple_albums(&mut conn, &lib.albums, &options.unwrap_or_default(), |p| {
+        let _ = app.emit("import:progress", p);
+    })?;
+    if summary.filed > 0 {
+        refresh_suite_manifests(&app);
+    }
+    Ok(summary)
 }
 
 /// The insert half of the Apple import, apart from Tauri so it can be tested
@@ -16177,8 +16247,8 @@ fn import_apple_xml(
 fn import_apple_albums(
     conn: &mut Connection,
     albums: &[apple_import::AppleAlbum],
-    full_only: bool,
-    mut progress: impl FnMut(usize, usize, &str),
+    options: &AppleImport,
+    progress: impl Fn(ImportProgress),
 ) -> Result<ImportSummary, String> {
     let total = albums.len();
     let mut summary = ImportSummary {
@@ -16189,62 +16259,35 @@ fn import_apple_albums(
         filed: 0,
         errors: Vec::new(),
     };
-    // Two key sets, because they answer different questions (2026-11-29).
-    // `catalogue` is what the database already holds, and is the only reason
-    // a match-key clash should turn an album away. `taken` is what this
-    // export has claimed so far, and gates ONLY an album with no folder of
-    // its own — see the loop.
-    let catalogue = catalogue_keys(conn)?;
-    let mut taken: HashSet<String> = HashSet::new();
-    // The folder import de-duplicates on `file_path` ALONE, so this one has to
-    // as well now that it fills that column (2026-11-28): without it, a folder
-    // scan of the same tree and this import would each create their own copy
-    // of every album. Inserting into the set as we go also stops two export
-    // entries that point at one folder both landing.
-    let mut paths = string_set(conn, "SELECT file_path FROM releases WHERE TRIM(COALESCE(file_path,'')) <> ''")?;
-    // A folder deliberately removed as a duplicate does not come back through
-    // the XML either — the same rule, and the same wording, as the folder
-    // import: the user has already said it isn't wanted as its own release.
-    let merged = string_set(conn, "SELECT path FROM merged_paths")?;
     let tx = conn.transaction().map_err(|e| e.to_string())?;
-    for (i, a) in albums.iter().enumerate() {
-        progress(i + 1, total, &format!("{} — {}", a.artist, a.title));
-        if full_only && !a.full {
+    let plan = plan_apple(&tx, albums)?;
+    let mut to_file: Vec<i64> = Vec::new();
+    for (i, (a, p)) in albums.iter().zip(&plan).enumerate() {
+        progress(ImportProgress {
+            current: i + 1,
+            total,
+            current_dir: format!("{} — {}", a.artist, a.title),
+        });
+        if options.full_only && !a.full {
             summary.skipped += 1;
             continue;
         }
-        // Before the match-key check, so an album turned away on its path does
-        // not consume its key on the way out.
-        if let Some(dir) = a.dir.as_deref() {
-            if merged.contains(dir) {
+        match (p.status, options.choices.get(&p.key).map(String::as_str)) {
+            ("removed", _) => {
                 summary.ignored += 1;
                 continue;
             }
-            if !paths.insert(dir.to_string()) {
+            ("similar", Some("new")) => {}
+            ("similar" | "new", Some("skip")) | ("folder" | "repeat", _) => {
                 summary.skipped += 1;
                 continue;
             }
-        }
-        let key = apple_import::match_key(&a.artist, &a.title);
-        // Already in the catalogue: the loosened key is all there is to go on,
-        // since an existing release's file_path is wherever its own files are.
-        if catalogue.contains(&key) {
-            summary.skipped += 1;
-            continue;
-        }
-        // Against the REST OF THE EXPORT the folder is the identity, not the
-        // key (2026-11-29). `match_key` ignores bracketed qualifiers and a
-        // trailing EP/Single, which is right for finding one album under two
-        // spellings but wrong for two albums: it collapsed "Halloween" into
-        // "Halloween (Part Two)" and three EPs into the albums they share a
-        // name with — 15 real releases on this Mac's 1,325-album export. An
-        // album with a folder no release has claimed cannot be a duplicate of
-        // something this import already inserted, because `paths` above would
-        // have caught it. So only an album with NO folder is turned away here.
-        let fresh = taken.insert(key);
-        if !fresh && a.dir.is_none() {
-            summary.skipped += 1;
-            continue;
+            ("have" | "similar", _) => {
+                summary.skipped += 1;
+                to_file.extend(p.matches.iter().map(|m| m.id));
+                continue;
+            }
+            _ => {}
         }
         let genre = a
             .genre
@@ -16272,12 +16315,16 @@ fn import_apple_albums(
                 a.dir,
             ],
         ) {
-            Ok(_) => summary.imported += 1,
+            Ok(_) => {
+                summary.imported += 1;
+                to_file.push(tx.last_insert_rowid());
+            }
             Err(e) => summary
                 .errors
                 .push(format!("{} — {}: {}", a.artist, a.title, e)),
         }
     }
+    summary.filed = file_imported(&tx, options.collection.as_deref(), options.lock_new, &to_file)?;
     tx.commit().map_err(|e| e.to_string())?;
     Ok(summary)
 }
@@ -16316,6 +16363,7 @@ mod apple_import_identity {
             ("track_total", "INTEGER"),
             ("disc_total", "INTEGER"),
             ("source_label", "TEXT"),
+            ("publish_state", "TEXT"),
         ] {
             ensure_column(&c, "releases", col, ty).unwrap();
         }
@@ -16323,7 +16371,7 @@ mod apple_import_identity {
     }
 
     fn run(c: &mut Connection, albums: &[apple_import::AppleAlbum]) -> ImportSummary {
-        let out = import_apple_albums(c, albums, false, |_, _, _| {}).unwrap();
+        let out = import_apple_albums(c, albums, &AppleImport::default(), |_| {}).unwrap();
         assert!(out.errors.is_empty(), "{:?}", out.errors);
         out
     }
@@ -16419,6 +16467,96 @@ mod apple_import_identity {
         assert_eq!((out.imported, out.skipped), (1, 1));
         assert!(paths(&c).contains(&"/m/X/Album - EP".to_string()));
     }
+
+    fn filed(c: &Connection) -> Vec<i64> {
+        let mut s = c.prepare("SELECT release_id FROM release_collections ORDER BY release_id").unwrap();
+        s.query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect()
+    }
+
+    /// 1 by its folder, 2 by its name, 3 loosely, 4 a record, 5 what a removed
+    /// folder was merged into; then a new one, and one removed for good.
+    fn mixed(c: &Connection) -> Vec<apple_import::AppleAlbum> {
+        c.execute_batch(
+            "INSERT INTO releases (id, artist, title, medium, file_path) VALUES
+               (1, 'Tagged Otherwise', 'One', 'digital', '/m/A/One'),
+               (2, 'a',  'two',  'digital', '/flac/two'),
+               (3, 'A',  'Three EP', 'digital', NULL),
+               (4, 'A',  'Four', 'physical', NULL),
+               (5, 'A',  'Five (Deluxe)', 'digital', '/flac/five');
+             INSERT INTO merged_paths (path, survivor_id) VALUES ('/m/A/Five', 5), ('/m/A/Gone', NULL);",
+        )
+        .unwrap();
+        [("One", "/m/A/One"), ("Two", "/m/A/Two"), ("Three", "/m/A/Three"), ("Four", "/m/A/Four"),
+         ("Five", "/m/A/Five"), ("Six", "/m/A/Six"), ("Gone", "/m/A/Gone")]
+            .iter()
+            .map(|(t, d)| album("A", t, Some(d)))
+            .collect()
+    }
+
+    #[test]
+    fn the_preview_tells_what_is_here_from_what_looks_like_it() {
+        let c = db();
+        let albums = mixed(&c);
+        let plan = plan_apple(&c, &albums).unwrap();
+        let got: Vec<_> = plan.iter().map(|p| (p.status, p.matches.first().map(|m| m.id))).collect();
+        assert_eq!(
+            got,
+            [("have", Some(1)), ("have", Some(2)), ("similar", Some(3)), ("similar", Some(4)),
+             ("have", Some(5)), ("new", None), ("removed", None)]
+        );
+    }
+
+    #[test]
+    fn what_is_already_here_is_filed_and_a_second_run_changes_nothing() {
+        let mut c = db();
+        let albums = mixed(&c);
+        let o = AppleImport { collection: Some(" Apple Music ".into()), ..Default::default() };
+        let s = import_apple_albums(&mut c, &albums, &o, |_| {}).unwrap();
+        assert_eq!((s.imported, s.skipped, s.ignored, s.filed), (1, 5, 1, 6));
+        assert_eq!(filed(&c), [1, 2, 3, 4, 5, 6]);
+        let locked: bool = c.query_row("SELECT locked FROM collections WHERE name = 'Apple Music'", [], |r| r.get(0)).unwrap();
+        assert!(locked);
+        let s = import_apple_albums(&mut c, &albums, &o, |_| {}).unwrap();
+        assert_eq!((s.imported, s.skipped, s.ignored, s.filed), (0, 6, 1, 0));
+    }
+
+    #[test]
+    fn each_album_can_be_added_or_left_out() {
+        let mut c = db();
+        let albums = mixed(&c);
+        let key = |i: usize| format!("A|{}|{}", albums[i].title, albums[i].dir.as_deref().unwrap());
+        let o = AppleImport {
+            collection: Some("Apple Music".into()),
+            lock_new: Some(false),
+            // Skipping one that is certainly here means nothing.
+            choices: [(key(0), "skip"), (key(2), "new"), (key(3), "skip"), (key(5), "skip")]
+                .map(|(k, v)| (k, v.to_string()))
+                .into(),
+            ..Default::default()
+        };
+        let s = import_apple_albums(&mut c, &albums, &o, |_| {}).unwrap();
+        assert_eq!((s.imported, s.filed), (1, 4));
+        assert_eq!(filed(&c), [1, 2, 5, 6]);
+        let (title, locked): (String, bool) = c
+            .query_row("SELECT r.title, k.locked FROM releases r, collections k WHERE r.id = 6", [], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap();
+        assert_eq!((title.as_str(), locked), ("Three", false));
+    }
+
+    /// A partial album listed first does not take the folder of a complete one
+    /// that "full albums only" would then lose.
+    #[test]
+    fn full_only_keeps_a_complete_album_that_shares_a_folder() {
+        let mut c = db();
+        let mut part = album("Aphex Twin", "Classics", Some("/m/Compilations/Classics"));
+        part.full = false;
+        let whole = album("Model 500", "Classics", Some("/m/Compilations/Classics"));
+        let o = AppleImport { full_only: true, collection: Some("Apple Music".into()), ..Default::default() };
+        let s = import_apple_albums(&mut c, &[part, whole], &o, |_| {}).unwrap();
+        assert_eq!((s.imported, s.skipped, s.filed), (1, 1, 1));
+        let artist: String = c.query_row("SELECT artist FROM releases", [], |r| r.get(0)).unwrap();
+        assert_eq!(artist, "Model 500");
+    }
 }
 
 #[cfg(test)]
@@ -16433,15 +16571,24 @@ mod apple_import_db {
         let lib = super::apple_import::read_library(std::path::Path::new(&xml)).unwrap();
         let mut conn = rusqlite::Connection::open(&db).unwrap();
         let before: i64 = conn.query_row("SELECT COUNT(*) FROM releases", [], |r| r.get(0)).unwrap();
-        let first = super::import_apple_albums(&mut conn, &lib.albums, false, |_, _, _| {}).unwrap();
-        let again = super::import_apple_albums(&mut conn, &lib.albums, false, |_, _, _| {}).unwrap();
+        let plan = super::plan_apple(&conn, &lib.albums).unwrap();
+        for st in ["have", "similar", "new", "folder", "repeat", "removed"] {
+            println!("{st}: {}", plan.iter().filter(|p| p.status == st).count());
+        }
+        for p in plan.iter().filter(|p| p.status == "similar").take(25) {
+            println!("  {} — {} ~ {} — {} ({})", p.artist, p.title, p.matches[0].artist, p.matches[0].title, p.matches[0].medium);
+        }
+        let o = super::AppleImport { collection: Some("Apple test".into()), lock_new: Some(false), ..Default::default() };
+        let first = super::import_apple_albums(&mut conn, &lib.albums, &o, |_| {}).unwrap();
+        let again = super::import_apple_albums(&mut conn, &lib.albums, &o, |_| {}).unwrap();
+        println!("filed {} then {}", first.filed, again.filed);
         let after: i64 = conn.query_row("SELECT COUNT(*) FROM releases", [], |r| r.get(0)).unwrap();
         println!(
             "before {before} imported {} skipped {} errors {:?} | second run imported {} | after {after}",
             first.imported, first.skipped, first.errors, again.imported
         );
         assert!(first.errors.is_empty());
-        assert_eq!(again.imported, 0);
+        assert_eq!((again.imported, again.filed), (0, 0));
         assert_eq!(after - before, first.imported as i64);
     }
 }

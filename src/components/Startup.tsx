@@ -21,6 +21,8 @@ import {
   importKeypair,
   initDb,
   reconcileLibrary,
+  scanAppleXml,
+  scanDiscogsCsv,
   setDbPath,
   setDiscogsToken,
   setLastSeenVersion,
@@ -45,6 +47,7 @@ import {
   testRelay,
 } from "../lib/startupChecks";
 import { cn } from "../lib/cn";
+import { FileIntoField, importPlan, startChoices, type FileInto, type ImportReport } from "./ImportPreview";
 
 // The startup screen. Shown before App mounts, because App's first effects
 // open (and so create) the database. It decides between:
@@ -503,8 +506,43 @@ const STEPS: { id: StepId; title: string }[] = [
 
 interface ImportPlan {
   scan: boolean;
-  discogsCsv: string | null;
-  appleXml: string | null;
+  discogs: PickedExport | null;
+  apple: PickedExport | null;
+}
+
+/** An export chosen in Setup. It is read when picked, so a wrong file is refused
+ *  there, and again at Ready, when the folder scan may have added releases. */
+interface PickedExport {
+  path: string;
+  into: FileInto;
+  found: string;
+  published: number;
+}
+
+async function readExport(kind: ImportReport["kind"], path: string): Promise<ImportReport> {
+  return kind === "discogs"
+    ? { kind, report: await scanDiscogsCsv(path) }
+    : { kind, report: await scanAppleXml(path) };
+}
+
+/** Import an export picked in Setup, and say how it went. */
+async function runExport(kind: ImportReport["kind"], picked: PickedExport): Promise<string> {
+  // The lock as it was shown, whatever the folder scan has added since.
+  const lock = picked.into.lock ?? picked.published === 0;
+  const plan = importPlan(await readExport(kind, picked.path), { ...startChoices(kind), ...picked.into, lock });
+  const r = await (kind === "discogs" ? importDiscogsCsv : importAppleXml)(picked.path, plan.options);
+  const into = picked.into.collection.trim();
+  const alike = plan.similar.length;
+  return [
+    `${r.imported.toLocaleString()} added`,
+    into && `, ${r.filed.toLocaleString()} filed into ${into}`,
+    ".",
+    alike > 0 &&
+      ` ${alike.toLocaleString()} looked like one you have, so ${alike === 1 ? "that was" : "those were"} used. To choose for yourself, import the file again from the toolbar.`,
+    r.errors.length > 0 && ` ${r.errors.length.toLocaleString()} could not be added: ${r.errors[0]}`,
+  ]
+    .filter(Boolean)
+    .join("");
 }
 
 function Setup({
@@ -523,8 +561,8 @@ function Setup({
   const [step, setStep] = useState(0);
   const [plan, setPlan] = useState<ImportPlan>({
     scan: false,
-    discogsCsv: null,
-    appleXml: null,
+    discogs: null,
+    apple: null,
   });
   const next = () => setStep((i) => Math.min(i + 1, STEPS.length - 1));
   const id = STEPS[step].id;
@@ -588,7 +626,7 @@ function Setup({
       )}
       {id === "library" && <LibraryStep onNext={next} />}
       {id === "catalogue" && <CatalogueStep plan={plan} setPlan={setPlan} onNext={next} />}
-      {id === "discogs" && <DiscogsStep usingCsv={!!plan.discogsCsv} onNext={next} />}
+      {id === "discogs" && <DiscogsStep usingCsv={!!plan.discogs} onNext={next} />}
       {id === "key" && <KeyStep onNext={next} />}
       {id === "relay" && <RelayStep onNext={next} />}
       {id === "blossom" && <BlossomStep onNext={next} />}
@@ -767,32 +805,78 @@ function CatalogueStep({
     getLibraryRoot()
       .then((r) => {
         setHasRoot(!!r);
-        if (r && !plan.scan && !plan.discogsCsv && !plan.appleXml)
+        if (r && !plan.scan && !plan.discogs && !plan.apple)
           setPlan({ ...plan, scan: true });
       })
       .catch(() => setHasRoot(false));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  async function pickCsv() {
-    const p = await openDialog({
-      multiple: false,
-      filters: [{ name: "Discogs collection CSV", extensions: ["csv"] }],
-      title: "Discogs collection export",
-    });
-    if (typeof p === "string") setPlan({ ...plan, discogsCsv: p });
+  const [err, setErr] = useState<string | null>(null);
+  const [reading, setReading] = useState<ImportReport["kind"] | null>(null);
+
+  async function pick(kind: ImportReport["kind"]) {
+    setErr(null);
+    const path = await openDialog(
+      kind === "discogs"
+        ? {
+            multiple: false,
+            filters: [{ name: "Discogs collection CSV", extensions: ["csv"] }],
+            title: "Discogs collection export",
+          }
+        : {
+            multiple: false,
+            filters: [{ name: "Apple Music library XML", extensions: ["xml"] }],
+            title: "Apple Music library export",
+          },
+    );
+    if (typeof path !== "string") return;
+    setReading(kind);
+    try {
+      const { collection, lock, ...start } = startChoices(kind);
+      const found = importPlan(await readExport(kind, path), { ...start, collection, lock });
+      const count = found.rows.length;
+      setPlan({
+        ...plan,
+        [kind]: {
+          path,
+          into: { collection, lock },
+          found: `${count.toLocaleString()} ${kind === "discogs" ? "release" : "album"}${count === 1 ? "" : "s"}`,
+          published: found.published,
+        },
+      });
+    } catch (e) {
+      setErr(String(e));
+    } finally {
+      setReading(null);
+    }
   }
 
-  async function pickXml() {
-    const p = await openDialog({
-      multiple: false,
-      filters: [{ name: "Apple Music library XML", extensions: ["xml"] }],
-      title: "Apple Music library export",
-    });
-    if (typeof p === "string") setPlan({ ...plan, appleXml: p });
-  }
+  const exportOption = (kind: ImportReport["kind"], title: string, detail: string) => {
+    const picked = plan[kind];
+    return (
+      <div>
+        <Option
+          on={!!picked}
+          disabled={reading != null}
+          onToggle={() => (picked ? setPlan({ ...plan, [kind]: null }) : pick(kind))}
+          title={picked ? `${title}: ${picked.found}` : title}
+          detail={reading === kind ? "Reading…" : (picked?.path ?? detail)}
+        />
+        {picked && (
+          <div className="mt-1.5 mb-1 pl-9 pr-1">
+            <FileIntoField
+              value={picked.into}
+              published={picked.published}
+              onChange={(into) => setPlan({ ...plan, [kind]: { ...picked, into } })}
+            />
+          </div>
+        )}
+      </div>
+    );
+  };
 
-  const nothing = !plan.scan && !plan.discogsCsv && !plan.appleXml;
+  const nothing = !plan.scan && !plan.discogs && !plan.apple;
 
   return (
     <div className="space-y-2">
@@ -808,26 +892,19 @@ function CatalogueStep({
             : "Choose a library folder first."
         }
       />
-      <Option
-        on={!!plan.discogsCsv}
-        onToggle={() => (plan.discogsCsv ? setPlan({ ...plan, discogsCsv: null }) : pickCsv())}
-        title="Discogs collection CSV"
-        detail={
-          plan.discogsCsv ??
-          "On discogs.com: Collection → Export. Imports each release in the collection."
-        }
-      />
-      <Option
-        on={!!plan.appleXml}
-        onToggle={() => (plan.appleXml ? setPlan({ ...plan, appleXml: null }) : pickXml())}
-        title="Apple Music library XML"
-        detail={
-          plan.appleXml ??
-          "In the Music app (macOS or Windows): File → Library → Export Library. Imports each album you bought, skipping any already in the catalogue."
-        }
-      />
+      {exportOption(
+        "discogs",
+        "Discogs collection CSV",
+        "On discogs.com: Collection → Export. Imports each release in the collection.",
+      )}
+      {exportOption(
+        "apple",
+        "Apple Music library XML",
+        "In the Music app (macOS or Windows): File → Library → Export Library. Imports each album you bought, skipping any already in the catalogue.",
+      )}
+      {err && <p className="text-[11px] text-alert">{err}</p>}
       <div className="pt-1">
-        <Btn primary onClick={onNext}>
+        <Btn primary onClick={onNext} disabled={reading != null}>
           {nothing ? "Start empty" : "Next"}
         </Btn>
       </div>
@@ -1250,11 +1327,10 @@ function ReadyStep({
       } catch (e) {
         add(`Database: ${String(e)}`);
       }
-      if (plan.discogsCsv) {
+      if (plan.discogs) {
         add("Importing the Discogs collection…");
         try {
-          const r = await importDiscogsCsv(plan.discogsCsv);
-          add(`Discogs: ${r.imported} imported, ${r.skipped} skipped.`);
+          add(`Discogs: ${await runExport("discogs", plan.discogs)}`);
         } catch (e) {
           add(`Discogs: ${String(e)}`);
         }
@@ -1268,13 +1344,12 @@ function ReadyStep({
           add(`Library: ${String(e)}`);
         }
       }
-      // After the folder scan, so albums the scan found are skipped here
+      // After the folder scan, so albums the scan found are filed here
       // rather than imported twice.
-      if (plan.appleXml) {
+      if (plan.apple) {
         add("Importing the Apple Music library…");
         try {
-          const r = await importAppleXml(plan.appleXml);
-          add(`Apple Music: ${r.imported} imported, ${r.skipped} already in the catalogue.`);
+          add(`Apple Music: ${await runExport("apple", plan.apple)}`);
         } catch (e) {
           add(`Apple Music: ${String(e)}`);
         }

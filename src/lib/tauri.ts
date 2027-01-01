@@ -156,20 +156,23 @@ export interface DiscogsRow {
   /** `have`: this exact Discogs release. `similar`: the same artist and title
    *  under another edition, or not linked to Discogs. `new`: neither. */
   status: "have" | "similar" | "new";
-  matches: {
-    id: number;
-    artist: string;
-    title: string;
-    medium: string;
-    format: string | null;
-    discogsId: number | null;
-    published: boolean;
-  }[];
+  matches: CatalogueMatch[];
+}
+
+/** A release in the catalogue that a row of an import is, or looks like. */
+export interface CatalogueMatch {
+  id: number;
+  artist: string;
+  title: string;
+  medium: string;
+  format: string | null;
+  discogsId: number | null;
+  published: boolean;
 }
 
 /** For a row that isn't here by its ID: file the one it looks like (`similar`
  *  only), add it, or leave it out. */
-export type DiscogsChoice = "have" | "new" | "skip";
+export type ImportChoice = "have" | "new" | "skip";
 
 export interface DiscogsImport {
   medium?: "physical" | "digital";
@@ -179,7 +182,7 @@ export interface DiscogsImport {
   /** Whether a collection made here is locked against publishing. */
   lockNew?: boolean;
   /** By Discogs ID. A row left out of it is added. */
-  choices?: Record<number, DiscogsChoice>;
+  choices?: Record<string, ImportChoice>;
 }
 
 export interface ScanBandcampReport {
@@ -604,23 +607,37 @@ export interface ScanAppleReport {
   tracks: number;
   /** Music videos and tracks without an album name. */
   skippedTracks: number;
-  albums: number;
-  full: number;
-  partial: number;
-  /** Already in the catalogue — skipped on import. */
-  existing: number;
-  /** Folder claimed by another album first — a real album, lost to a shared
-   *  folder rather than a duplicate. */
-  folderTaken: number;
-  /** No folder of its own, and its match key clashes with another album's. */
-  duplicate: number;
-  newFull: number;
-  newPartial: number;
   /** Albums whose tracks agree on one folder — the ones that get a file path. */
   withPath: number;
   /** Of those, the folders on disk right now (a library on an unmounted drive
    *  still imports its paths). */
   pathOnDisk: number;
+  rows: AppleRow[];
+}
+
+/** One album of the export, and what the catalogue has for it. */
+export interface AppleRow {
+  key: string;
+  artist: string;
+  title: string;
+  format: string;
+  held: number;
+  trackTotal: number | null;
+  full: boolean;
+  /** `have`, `similar`, `new` as for Discogs. The rest are left out: another
+   *  album of the export has its `folder`, it has none and is a `repeat`, or its
+   *  folder was `removed` from the catalogue. */
+  status: "have" | "similar" | "new" | "folder" | "repeat" | "removed";
+  matches: CatalogueMatch[];
+}
+
+export interface AppleImport {
+  /** Only albums with every track bought. */
+  fullOnly?: boolean;
+  collection?: string;
+  lockNew?: boolean;
+  /** By `AppleRow.key`. */
+  choices?: Record<string, ImportChoice>;
 }
 
 export async function scanAppleXml(path: string): Promise<ScanAppleReport> {
@@ -630,9 +647,9 @@ export async function scanAppleXml(path: string): Promise<ScanAppleReport> {
 /** One release per album not already in the catalogue. */
 export async function importAppleXml(
   path: string,
-  fullOnly = false,
+  options?: AppleImport,
 ): Promise<ImportSummary> {
-  return invoke<ImportSummary>("import_apple_xml", { path, fullOnly });
+  return invoke<ImportSummary>("import_apple_xml", { path, options });
 }
 
 export async function scanBandcampCsv(path: string): Promise<ScanBandcampReport> {

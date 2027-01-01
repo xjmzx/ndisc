@@ -24,8 +24,7 @@ import {
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { Section } from "./Section";
 import { ToolbarIconButton } from "./ToolbarIconButton";
-import { TickBox } from "./TickBox";
-import { DiscogsPreview, discogsPlan, type DiscogsChoices } from "./DiscogsPreview";
+import { ImportPreview, importPlan, startChoices, type ImportChoices, type ImportReport } from "./ImportPreview";
 import {
   exportMarkdown,
   getLibrarySummary,
@@ -37,10 +36,8 @@ import {
   scanDirectory,
   scanDiscogsCsv,
   type ImportProgress,
-  type ScanAppleReport,
   type ImportSummary,
   type LibrarySummary,
-  type ScanDiscogsReport,
   type ScanReport,
   type Stats,
 } from "../lib/tauri";
@@ -49,8 +46,7 @@ type Phase = "idle" | "scanning" | "ready" | "importing" | "done";
 
 type ScanResult =
   | { kind: "folder"; report: ScanReport }
-  | { kind: "discogs"; report: ScanDiscogsReport }
-  | { kind: "apple"; report: ScanAppleReport };
+  | ImportReport;
 
 // The library import/export state, lifted out of the old LIBRARY panel so its
 // stats and action buttons can live in the header toolbar. The multi-step
@@ -68,11 +64,8 @@ export interface LibraryController {
   error: string | null;
   exportMsg: string | null;
   exporting: boolean;
-  discogs: DiscogsChoices;
-  setDiscogs: (c: DiscogsChoices) => void;
-  // Apple import: only albums with every track bought.
-  fullOnly: boolean;
-  setFullOnly: (v: boolean) => void;
+  choices: ImportChoices;
+  setChoices: (c: ImportChoices) => void;
   pickFolder: () => Promise<void>;
   pickDiscogsCsv: () => Promise<void>;
   pickAppleXml: () => Promise<void>;
@@ -80,8 +73,6 @@ export interface LibraryController {
   exportMarkdownFile: () => Promise<void>;
   reset: () => void;
 }
-
-const NO_CHOICES: DiscogsChoices = { medium: "both", collection: "Discogs", lock: null, rows: {} };
 
 export function useLibrary(
   reloadKey: number,
@@ -111,9 +102,8 @@ export function useLibrary(
   const [progress, setProgress] = useState<ImportProgress | null>(null);
   const [last, setLast] = useState<ImportSummary | null>(null);
   const [error, setError] = useState<string | null>(null);
-  // Discogs-only: what to take from the CSV, and where to file it.
-  const [discogs, setDiscogs] = useState<DiscogsChoices>(NO_CHOICES);
-  const [fullOnly, setFullOnly] = useState(false);
+  // Discogs and Apple Music: what to take from the export, and where to file it.
+  const [choices, setChoices] = useState<ImportChoices>(() => startChoices("discogs"));
 
   // --- Export ---------------------------------------------------------------
   const [exporting, setExporting] = useState(false);
@@ -135,8 +125,6 @@ export function useLibrary(
     setLast(null);
     setError(null);
     setExportMsg(null);
-    setDiscogs(NO_CHOICES);
-    setFullOnly(false);
   }
 
   async function exportMarkdownFile() {
@@ -216,7 +204,7 @@ export function useLibrary(
     setPhase("scanning");
     try {
       const report = await scanDiscogsCsv(picked);
-      setDiscogs(NO_CHOICES);
+      setChoices(startChoices("discogs"));
       setScan({ kind: "discogs", report });
       setPhase("ready");
     } catch (e) {
@@ -246,6 +234,7 @@ export function useLibrary(
     setPhase("scanning");
     try {
       const report = await scanAppleXml(picked);
+      setChoices(startChoices("apple"));
       setScan({ kind: "apple", report });
       setPhase("ready");
     } catch (e) {
@@ -263,9 +252,7 @@ export function useLibrary(
     const totalGuess =
       scan.kind === "folder"
         ? scan.report.totalDirs
-        : scan.kind === "apple"
-          ? scan.report.albums
-          : scan.report.totalRows;
+        : scan.report.rows.length;
     setProgress({ current: 0, total: totalGuess, currentDir: "" });
 
     const unlisteners: UnlistenFn[] = [];
@@ -289,8 +276,8 @@ export function useLibrary(
         scan.kind === "folder"
           ? await importDirectory(pickedPath)
           : scan.kind === "apple"
-            ? await importAppleXml(pickedPath, fullOnly)
-            : await importDiscogsCsv(pickedPath, discogsPlan(scan.report, discogs).options);
+            ? await importAppleXml(pickedPath, importPlan(scan, choices).options)
+            : await importDiscogsCsv(pickedPath, importPlan(scan, choices).options);
       setLast(summary);
       setPhase("done");
       onImported();
@@ -316,10 +303,8 @@ export function useLibrary(
     error,
     exportMsg,
     exporting,
-    discogs,
-    setDiscogs,
-    fullOnly,
-    setFullOnly,
+    choices,
+    setChoices,
     pickFolder,
     pickDiscogsCsv,
     pickAppleXml,
@@ -487,21 +472,7 @@ export function LibraryToolbar({ lib }: { lib: LibraryController }) {
 export function LibraryFlowPanel({ lib }: { lib: LibraryController }) {
   const { phase, pickedPath, scan, progress, last, error, exportMsg } = lib;
 
-  const plan = scan?.kind === "discogs" ? discogsPlan(scan.report, lib.discogs) : null;
-
-  // Apple: new albums only, narrowed to complete ones when asked.
-  const appleImportCount =
-    scan?.kind === "apple"
-      ? scan.report.newFull + (lib.fullOnly ? 0 : scan.report.newPartial)
-      : 0;
-  const importCount =
-    scan?.kind === "folder"
-      ? scan.report.totalDirs
-      : scan?.kind === "apple"
-        ? appleImportCount
-        : plan
-          ? plan.adding + plan.filing
-          : 0;
+  const plan = scan && scan.kind !== "folder" ? importPlan(scan, lib.choices) : null;
 
   return (
     <Section
@@ -554,57 +525,20 @@ export function LibraryFlowPanel({ lib }: { lib: LibraryController }) {
               <ScanStat label="files" value={scan.report.totalFiles.toLocaleString()} />
               <ScanStat label="size" value={formatBytes(scan.report.totalBytes)} />
             </div>
-          ) : scan.kind === "apple" ? (
-            <>
-              <div className="mt-2 grid grid-cols-4 gap-2 text-xs">
-                <ScanStat label="albums" value={scan.report.albums.toLocaleString()} />
-                <ScanStat label="in catalogue" value={scan.report.existing.toLocaleString()} tone="muted" />
-                <ScanStat label="new full" value={scan.report.newFull.toLocaleString()} tone="ok" />
-                <ScanStat label="new partial" value={scan.report.newPartial.toLocaleString()} tone="ok" />
-              </div>
-              <div className="mt-1 text-[10px] text-muted">
-                {scan.report.tracks.toLocaleString()} tracks
-                {scan.report.skippedTracks > 0 &&
-                  ` · ${scan.report.skippedTracks.toLocaleString()} videos or tracks without an album left out`}
-                {" · "}
-                {scan.report.withPath.toLocaleString()} of{" "}
-                {scan.report.albums.toLocaleString()} carry a file path
-                {scan.report.withPath > scan.report.pathOnDisk &&
-                  ` · ${(scan.report.withPath - scan.report.pathOnDisk).toLocaleString()} of those folders are not on disk`}
-                {scan.report.existing > 0 &&
-                  ` · ${scan.report.existing.toLocaleString()} already in the catalogue`}
-                {scan.report.folderTaken > 0 &&
-                  ` · ${scan.report.folderTaken.toLocaleString()} ${
-                    scan.report.folderTaken === 1 ? "shares" : "share"
-                  } a folder with an album taken first`}
-                {scan.report.duplicate > 0 &&
-                  ` · ${scan.report.duplicate.toLocaleString()} with no folder ${
-                    scan.report.duplicate === 1 ? "repeats" : "repeat"
-                  } another album`}
-              </div>
-              <label className="mt-2 inline-flex items-center gap-2 text-xs text-fg/80 cursor-pointer select-none">
-                <TickBox
-                  checked={lib.fullOnly}
-                  onChange={lib.setFullOnly}
-                  ariaLabel="Full albums only"
-                />
-                Full albums only
-              </label>
-            </>
           ) : (
-            <DiscogsPreview report={scan.report} choices={lib.discogs} onChange={lib.setDiscogs} />
+            <ImportPreview scan={scan} choices={lib.choices} onChange={lib.setChoices} />
           )}
           <div className="mt-3 flex gap-2">
             <button
               onClick={lib.runImport}
-              disabled={scan.kind !== "folder" && importCount === 0}
+              disabled={!!plan && plan.adding + plan.filing === 0}
               className="px-4 py-2 rounded-md bg-accent text-bg font-semibold
                          hover:opacity-90 disabled:opacity-50
                          disabled:cursor-not-allowed flex items-center gap-2
                          text-xs"
             >
               <Play size={14} />{" "}
-              {plan ? plan.button : `Import ${importCount.toLocaleString()} releases`}
+              {plan ? plan.button : scan.kind === "folder" && `Import ${scan.report.totalDirs.toLocaleString()} releases`}
             </button>
             <button
               onClick={lib.reset}
@@ -647,17 +581,17 @@ export function LibraryFlowPanel({ lib }: { lib: LibraryController }) {
           <div
             className={cn(
               "mt-2 grid gap-2 text-xs",
-              last.ignored > 0 || scan?.kind === "discogs" ? "grid-cols-4" : "grid-cols-3",
+              plan && last.ignored > 0 ? "grid-cols-5" : plan || last.ignored > 0 ? "grid-cols-4" : "grid-cols-3",
             )}
           >
             <ScanStat label="scanned" value={last.scanned.toLocaleString()} />
             <ScanStat label="imported" value={last.imported.toLocaleString()} tone="ok" />
             <ScanStat
-              label={scan?.kind === "discogs" ? "not added" : "skipped"}
+              label={plan ? "not added" : "skipped"}
               value={last.skipped.toLocaleString()}
               tone="muted"
             />
-            {scan?.kind === "discogs" && (
+            {plan && (
               <ScanStat label="filed" value={last.filed.toLocaleString()} tone="ok" />
             )}
             {last.ignored > 0 && (

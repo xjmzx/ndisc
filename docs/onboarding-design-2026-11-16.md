@@ -77,6 +77,9 @@ step after step 1 can be skipped, and Setup can be reopened later from
      (`reconcileLibrary`). The main route for most people.
    - **Discogs collection CSV**: the existing `importDiscogsCsv`.
    - **Apple Music library XML**: *new importer, see Scope*.
+   Each export is read when it is picked, and asks which collection to file into
+   (0.25.0). One that looks like a release already here is filed as that release;
+   the preview in the toolbar's import is where each can be chosen.
    - **Start empty**.
    **Discogs token** (added 2026-11-17, after *Fill the catalogue*):
    optional. Paste a personal access token; ndisc checks it with Discogs

@@ -23,6 +23,25 @@ wave; an app-only change bumps ndisc alone. See
 
 ## Unreleased
 
+## 0.25.0 — 2027-01-01
+
+### Added
+- **An Apple Music import can file into a collection**, with the preview a Discogs
+  import has: the albums already here, the new ones, and those that look like one
+  you have under a slightly different title, each with a choice. Albums already in
+  the catalogue are filed too, and their details are left alone.
+- **Setup asks which collection to file a Discogs or Apple Music export into.** It
+  reads the file when you pick it, so a wrong one is refused there and then.
+
+### Changed
+- Setup no longer adds a Discogs release that looks like one you already have; it
+  files the one you have.
+- When a complete and a partial Apple Music album share a folder, the complete one
+  is the one imported.
+
+### Fixed
+- A release with no medium recorded stopped the Discogs preview.
+
 ## 0.24.2 — 2027-01-01
 
 ### Added
