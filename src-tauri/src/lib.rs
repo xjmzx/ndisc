@@ -6078,6 +6078,23 @@ pub struct CatalogueRelease {
     /// and in that order. Omitted when unfiled.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub collections: Vec<i64>,
+    /// Folders of other copies merged into this release and left on disk
+    /// (ndisc 0.29.0), such as an Apple Music copy of a Bandcamp album. A
+    /// player that lists folders shows them as part of this one. Omitted when
+    /// there are none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub merged_folders: Vec<CatalogueFolder>,
+}
+
+/// A folder named as a release's own is: see `CatalogueRelease`.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct CatalogueFolder {
+    pub dir: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub root: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub relpath: Option<String>,
 }
 
 /// A collection as other suite apps see it.
@@ -6249,6 +6266,42 @@ fn discography_mark(
     .map_err(|e| e.to_string())
 }
 
+/// The folders merged into each release and still on disk as far as ndisc
+/// knows. Not one that a release has as its own.
+fn merged_folders(
+    conn: &Connection,
+    roots: &[LibraryRoot],
+) -> Result<HashMap<i64, Vec<CatalogueFolder>>, String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT survivor_id, path FROM merged_paths
+              WHERE trashed = 0 AND survivor_id IS NOT NULL AND TRIM(path) <> ''
+                AND path NOT IN (SELECT file_path FROM releases WHERE file_path IS NOT NULL)
+              ORDER BY path",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))
+        .map_err(|e| e.to_string())?;
+    let mut out: HashMap<i64, Vec<CatalogueFolder>> = HashMap::new();
+    for row in rows {
+        let (id, dir) = row.map_err(|e| e.to_string())?;
+        let (root, relpath) = place_in_roots(roots, &dir).unzip();
+        out.entry(id).or_default().push(CatalogueFolder { dir, root, relpath });
+    }
+    Ok(out)
+}
+
+/// What was merged into `from` belongs to `to`, now that `from` is a copy of it.
+fn pass_on_merged(conn: &Connection, from: i64, to: i64) -> Result<(), String> {
+    conn.execute(
+        "UPDATE merged_paths SET survivor_id = ?2 WHERE survivor_id = ?1",
+        params![from, to],
+    )
+    .map(|_| ())
+    .map_err(|e| e.to_string())
+}
+
 /// Write `catalogue.json` beside `published.json`: every release that has a
 /// folder on disk (the join key), and apart from them those that have none.
 /// label/catalog are null when unset. Returns how many have a folder.
@@ -6288,6 +6341,7 @@ fn write_catalogue_manifest(
             }
         }
     }
+    let merged = merged_folders(conn, roots)?;
     let rows = stmt
         .query_map([], |r| {
             let id: i64 = r.get(0)?;
@@ -6305,6 +6359,7 @@ fn write_catalogue_manifest(
                 catalog: r.get(5)?,
                 locked: locked.contains(&id),
                 collections: filed.get(&id).cloned().unwrap_or_default(),
+                merged_folders: merged.get(&id).cloned().unwrap_or_default(),
             })
         })
         .map_err(|e| e.to_string())?;
@@ -6327,7 +6382,7 @@ fn write_catalogue_manifest(
         // 2: releases carry `locked`. A reader must not take a missing flag in
         // a version-1 file to mean "not locked". `collections` came later and
         // is additive: its presence is the test for it. So are `discography`,
-        // and a release's `root`, `relpath` and `year`.
+        // and a release's `root`, `relpath`, `year` and `mergedFolders`.
         version: 2,
         generated_at: now,
         discography,
@@ -10806,6 +10861,7 @@ fn forget_merged_path(app: tauri::AppHandle, path: String) -> Result<(), String>
     let conn = open(&app)?;
     conn.execute("DELETE FROM merged_paths WHERE path = ?1", params![path])
         .map_err(|e| e.to_string())?;
+    refresh_suite_manifests(&app);
     Ok(())
 }
 
@@ -10827,6 +10883,7 @@ async fn trash_ignored_folder(app: tauri::AppHandle, path: String) -> Result<Res
     open(&app)?
         .execute("UPDATE merged_paths SET trashed = 1 WHERE path = ?1", params![path])
         .map_err(|e| e.to_string())?;
+    refresh_suite_manifests(&app);
     Ok(ResolveSummary { trashed_dir: path, files, bytes, retracted: false })
 }
 
@@ -10975,6 +11032,8 @@ async fn resolve_duplicate(
         params![dir, keep_id],
     )
     .map_err(|e| e.to_string())?;
+    pass_on_merged(&conn, trash_id, keep_id)?;
+    refresh_suite_manifests(&app);
 
     Ok(ResolveSummary {
         trashed_dir: dir,
@@ -11141,6 +11200,7 @@ async fn merge_releases(
     tx.execute("DELETE FROM releases WHERE id = ?1", params![loser_id])
         .map_err(|e| e.to_string())?;
 
+    pass_on_merged(&tx, loser_id, survivor_id)?;
     // Remember a folder the merge orphaned (loser had one, survivor kept its
     // own), so import skips it instead of re-importing the duplicate. The files
     // are untouched — trashed=0; this only says "not its own release".
@@ -11169,6 +11229,8 @@ async fn merge_releases(
         .map_err(|e| e.to_string())?;
     }
     tx.commit().map_err(|e| e.to_string())?;
+    // So nplay shows the two as one album without waiting for a publish.
+    refresh_suite_manifests(&app);
 
     Ok(MergeSummary {
         survivor_id,
@@ -20160,6 +20222,34 @@ mod library_roots_tests {
         assert_eq!(apart.len(), 2);
         assert_eq!((&apart[1]["title"], &apart[1]["year"]), (&"Vinyl".into(), &1996.into()));
         assert!(apart[1].get("root").is_none());
+    }
+
+    #[test]
+    fn a_release_lists_the_folders_merged_into_it() {
+        let (c, roots) = two_releases("/data/music", "/data/music_mixes");
+        assert!(written(&c, "merged", &roots)["releases"][0].get("mergedFolders").is_none());
+        c.execute_batch(
+            "INSERT INTO merged_paths (path, survivor_id, trashed) VALUES
+               ('/data/music_mixes/A/Copy', 1, 0), ('/mnt/x/Copy', 1, 0),
+               ('/data/music/A/In the Trash', 1, 1), ('/data/music/A/Ignored', NULL, 0),
+               ('/data/music/A/No release', 99, 0), ('/data/music_mixes/A/Mix', 1, 0);",
+        )
+        .unwrap();
+        let v = written(&c, "merged", &roots);
+        assert_eq!(
+            v["releases"][0]["mergedFolders"],
+            serde_json::json!([
+                {"dir": "/data/music_mixes/A/Copy", "root": "music_mixes", "relpath": "A/Copy"},
+                {"dir": "/mnt/x/Copy"}
+            ]),
+            "not one in the Trash, nor another release's own folder"
+        );
+        assert!(v["releases"][1].get("mergedFolders").is_none());
+        // Merged on into another release, its copies go along.
+        pass_on_merged(&c, 1, 2).unwrap();
+        let v = written(&c, "merged", &roots);
+        assert!(v["releases"][0].get("mergedFolders").is_none());
+        assert_eq!(v["releases"][1]["mergedFolders"].as_array().unwrap().len(), 2);
     }
 
     #[test]

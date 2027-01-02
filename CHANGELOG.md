@@ -23,6 +23,19 @@ wave; an app-only change bumps ndisc alone. See
 
 ## Unreleased
 
+## 0.29.0 — 2027-01-02
+
+### Added
+- **`catalogue.json` says which folders were merged into a release** and left on
+  disk, as `mergedFolders`, so nplay 0.17.0 can show both copies as one album.
+  Apps that read the file today are unaffected.
+
+### Changed
+- Merging, removing a copy, and un-ignoring or trashing an ignored folder now
+  update the shared files at once, without waiting for a publish.
+- When a release that others were merged into is itself merged into another, or
+  removed as its copy, those folders follow it.
+
 ## 0.28.0 — 2027-01-01
 
 ### Added
